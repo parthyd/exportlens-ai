@@ -6,3 +6,8 @@
 - Added editable metadata, processing status, archive and restore, metadata duplication, filtering, sorting, pagination and CSV export.
 - Added buyer and product directories with validated atomic CSV imports.
 - Preserved shipment header snapshots in historical reports, including existing local records.
+
+## Document intelligence
+- Added SKU matching, line calculations, aggregated packing quantities and partial shipment review.
+- Added row and page evidence, editable line items, OCR verification markers and an optional English Tesseract setup.
+- Added a fictional multi-product example and preserved existing demo credentials during browser runs.

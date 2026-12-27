@@ -334,3 +334,31 @@ code {
   text-align: left;
   overflow-wrap: anywhere;
 }
+fieldset {
+  border: 1px solid #dce5ef;
+  border-radius: 10px;
+  margin: 12px 0;
+  padding: 14px;
+  min-width: 0;
+}
+legend {
+  color: #1849a9;
+  font-weight: 650;
+  padding: 0 6px;
+}
+form label span {
+  font-size: 12px;
+  color: #52647c;
+  text-transform: none;
+}
+.uncertain strong {
+  color: #92400e;
+  font-size: 12px;
+}
+.uncertain input {
+  border-color: #d97706;
+  background: #fffbeb;
+}
+form details[open] summary {
+  margin-bottom: 12px;
+}

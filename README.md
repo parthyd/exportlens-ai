@@ -1,5 +1,5 @@
 # ExportLens AI
-Local shipment document review for Indian exporters. This build covers the single-product comparison workflow. Use fictional data only.
+Local shipment document review for Indian exporters. Compare up to 50 product lines per supported document. Use fictional data only.
 
 ![Review of the fictional shipment](docs/review.png)
 
@@ -26,7 +26,7 @@ python3 -m venv .venv
 pnpm dev
 ```
 
-Use Chrome with the running server and run `pnpm browser` in another terminal to generate new demo credentials. It adds two local users, saves screenshots and overwrites .data/demo.txt. Run `pnpm check`, `pnpm test` and `.venv/bin/python -m pytest -q tests/test_extract.py` for type and logic checks.
+Use Chrome with the running server and run `pnpm browser` in another terminal to exercise the workflow. It adds two fictional users, saves screenshots and creates .data/demo.txt only if absent. Run `pnpm check`, `pnpm test` and `.venv/bin/python -m pytest -q tests/test_extract.py` for type and logic checks.
 
 ## Review a shipment
 1. Use EXP-2026-001, Northstar Home Retail Ltd and United Kingdom. All sample names are fictional.
@@ -38,12 +38,12 @@ Use Chrome with the running server and run `pnpm browser` in another terminal to
 ## Architecture
 - apps/web uses Next App Router, React, Inter and Lucide. Same-origin requests proxy to Fastify. The browser creates reports with pdf-lib.
 - apps/api uses Better Auth, Zod and Node SQLite. One verified owner per organization. Private files use random identifiers under .data. A single polling worker processes queued rows and resets interrupted reads at startup.
-- apps/document-service runs FastAPI on loopback port 8010. Native PDF text, optional Tesseract, CSV and XLSX feed a single-product label parser. Supported labels are defined in service.py. Use one Label: value per line or one label and value per spreadsheet row.
+- apps/document-service runs FastAPI on loopback port 8010. Native PDF text, optional Tesseract, CSV and XLSX feed the label and line-item parser. Supported labels are defined in service.py. Use one Label: value per line or one label and value per spreadsheet row.
 - packages/compliance-engine contains decimal comparisons and internal scoring. Tests and docs cover the implemented subset. SPEC.md is the full brief. See TASKS.md for gaps.
 - External AI defaults off. To opt in, export the variables from .env.example in the server shell with AI_PROVIDER=openai, ENABLE_EXTERNAL_AI=true, a key and a structured-output model. Restart. This sends up to 12,000 text characters from unmatched documents to OpenAI. Untested. No budget enforcement. Keep off for confidential data.
 
 ## Troubleshooting
-Node SQLite requires a modern runtime. Check node -v if authentication startup fails. Keep ports 3000, 4000 and 8010 available. Check http://127.0.0.1:8010/docs for extraction service health. If extraction fails, edit fields manually. Image extraction requires the tesseract executable on PATH. Use one server instance per data directory. Never publish the development server or .data.
+Node SQLite requires a modern runtime. Check node -v if authentication startup fails. Keep ports 3000, 4000 and 8010 available. Check http://127.0.0.1:8010/docs for extraction service health. If extraction fails, edit fields manually. For English OCR run `sh scripts/setup-ocr.sh` from the project root and restart the services. The script installs an optional Python Tesseract binding and checks the English model checksum. A system tesseract executable on PATH can also serve as a fallback. Use one server instance per data directory. Never publish the development server or .data.
 
 ## Manage shipments and directories
 Open Buyers or Products to create, edit, filter or remove reusable records. Import CSV accepts UTF-8 files up to 500 KB with a header and up to 500 data rows. Expand Import CSV for all supported column names. A duplicate buyer name or SKU within your workspace cancels the batch. Example fictional files follow.
@@ -63,3 +63,29 @@ Choose a saved record in the shipment editor to copy its details. Shipments reta
 Use the dashboard filters to narrow by creation date (UTC), reviewer, destination, status or review outcome. Export CSV includes all matching rows across pages. Reviewer is a free-text assignment. It grants no access. The local dashboard loads the full workspace in memory. Entered metadata does not contribute to document comparison scores.
 
 The Chrome test edits the sample reference to EXP-2026-002, changes its origin to a fictional value and leaves one archived duplicate. Its previous reports keep the initial reference.
+
+## Multi-product review
+Create a shipment for Fictional Home Retail in the United Kingdom. Use the following files from `fixtures/documents/multiple/` and confirm each document after checking its fields.
+
+|Slot|File|
+|---|---|
+|Purchase order|Purchase order.csv|
+|Commercial invoice|Commercial invoice.pdf|
+|Packing list|Packing list.xlsx|
+
+The two invoice products appear in reverse order. The packing list splits CBS-001 into six and four sets, matching the ten ordered. TWL-002 has four pieces packed against five invoiced. The review scores 85. In this fictional exercise, change the second packing row quantity to five and confirm again. The score becomes 100 and the original extracted quantity remains available. For actual shipments only change extracted values to match the document. Replace a wrong source document with a corrected file.
+
+To test OCR, use Scan.png in place of the invoice. Verify all highlighted fields and compare line counts against the original. Regenerate this example with `.venv/bin/python fixtures/multi.py`.
+
+### Supported tables
+Use label/value rows for document metadata, followed by a header and up to 50 item rows. Put each value in its own spreadsheet cell or delimit PDF text columns with vertical bars. Use the active XLSX sheet. Store SKUs and HS codes as text to preserve leading zeroes. Example invoice table follows.
+
+```text
+SKU | Product | Quantity | Unit | HS | Price | Line
+TWL-002 | Hand towel | 5 | pcs | 004321 | 4.00 | 20.00
+CBS-001 | Cotton sheet | 10 | sets | 001234 | 12.50 | 125.00
+```
+
+SKU and Quantity identify the header. Packing lists can omit Price and Line. Use one currency per document. Unmatched SKUs, missing fields, mixed units or conflicting prices require manual review. Confirming does not alter the original file or the extracted source values.
+
+![Fictional multi-product review](docs/multiple.png)

@@ -1,4 +1,9 @@
 "use client";
+import {
+  itemCount,
+  itemKeys,
+  fieldKey,
+} from "../../../packages/compliance-engine/items";
 import { Editor, DirectoryView } from "./records";
 import { Entry, columns, title } from "../../../packages/shared/records";
 import { useRef, useState, useEffect, FormEvent } from "react";
@@ -52,7 +57,7 @@ function stage(x: Shipment) {
   if (x.stages.includes("Review")) return "Extraction review";
   if (x.stages.length < 3) return "Documents pending";
   return x.latest.done !== x.latest.total ||
-    x.latest.checks.some((c) => c.points)
+    x.latest.checks.some((c) => c.status !== "Pass")
     ? "Review required"
     : "Review completed";
 }
@@ -62,8 +67,80 @@ type Doc = {
   state: string;
   kind: number;
   fields: Fields;
-  source: { note: string; pages: Fields; values: Fields };
+  source: {
+    uncertain?: string[];
+    location?: string;
+    note: string;
+    pages: Fields;
+    values: Fields;
+  };
 };
+function ExtractedFields({ doc, locked }: { doc: Doc; locked: boolean }) {
+  const initial = itemCount(doc.fields);
+  const [count, resize] = useState(initial);
+  const names = keys(doc.kind);
+  function input(name: string, index = 0) {
+    const key = fieldKey(name, index),
+      source = doc.source,
+      location = source.pages?.[key];
+    const uncertain = source.uncertain?.includes(key);
+    return (
+      <label key={key} className={uncertain ? "uncertain" : ""}>
+        {name}
+        {location && (
+          <span>
+            {" "}
+            · {source.location || "page"} {location}
+          </span>
+        )}
+        {uncertain && <strong> · Verify</strong>}
+        <input readOnly={locked} name={key} defaultValue={doc.fields[key]} />
+        {source.values?.[key] && source.values[key] !== doc.fields[key] && (
+          <span>Original: {source.values[key]}</span>
+        )}
+      </label>
+    );
+  }
+  return (
+    <>
+      <details>
+        <summary>Document fields</summary>
+        {names.filter((k) => !itemKeys.includes(k)).map((k) => input(k))}
+      </details>
+      <h3>Line items ({count})</h3>
+      {Array.from({ length: count }, (_, j) => (
+        <fieldset key={j}>
+          <legend>
+            Line {j + 1} · {doc.fields[fieldKey("SKU", j)] || "Check SKU"}
+          </legend>
+          {itemKeys.filter((k) => names.includes(k)).map((k) => input(k, j))}
+        </fieldset>
+      ))}
+      {!locked && (
+        <div className="actions">
+          {count < 50 && (
+            <button
+              type="button"
+              className="plain"
+              onClick={() => resize(count + 1)}
+            >
+              + Add line
+            </button>
+          )}
+          {count > initial && (
+            <button
+              type="button"
+              className="plain"
+              onClick={() => resize(count - 1)}
+            >
+              Undo last line
+            </button>
+          )}
+        </div>
+      )}
+    </>
+  );
+}
 type Detail = {
   docs: Doc[];
   history: Report[];
@@ -565,8 +642,11 @@ export default function Home() {
                 ],
                 [
                   "With findings",
-                  ships.filter((x) => x.latest.checks.some((c) => c.points))
-                    .length,
+                  ships.filter((x) =>
+                    x.latest.checks.some((c) =>
+                      ["Review", "Fail"].includes(c.status),
+                    ),
+                  ).length,
                 ],
               ].map(([name, n]) => (
                 <article className="panel" key={name}>
@@ -791,9 +871,9 @@ export default function Home() {
               </button>
             </article>
             <p>
-              Single product · PDF, CSV, XLSX or image up to 8 MB. Confirm all
-              fields before relying on comparisons. AI requires server
-              configuration.
+              Up to 50 product lines · PDF, CSV, XLSX or image up to 8 MB.
+              Confirm all fields before relying on comparisons. AI requires
+              server configuration.
             </p>
             <div className="grid">
               {labels.map((label, n) => {
@@ -866,23 +946,7 @@ export default function Home() {
                             });
                           }}
                         >
-                          {keys(n).map((k) => (
-                            <label key={k}>
-                              {k}
-                              {d.source.pages?.[k]
-                                ? " · p" + d.source.pages[k]
-                                : ""}
-                              {d.source.values?.[k] &&
-                              d.source.values[k] !== d.fields[k]
-                                ? " · extracted " + d.source.values[k]
-                                : ""}
-                              <input
-                                readOnly={!!s.archived}
-                                name={k}
-                                defaultValue={d.fields[k]}
-                              />
-                            </label>
-                          ))}
+                          <ExtractedFields doc={d} locked={!!s.archived} />
                           <button disabled={!!s.archived}>
                             <CheckCircle2 />
                             Confirm fields

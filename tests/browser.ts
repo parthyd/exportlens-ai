@@ -81,7 +81,7 @@ try {
       await card
         .getByText("Review · v" + (folder === "original" ? 1 : 2))
         .waitFor();
-      await card.locator("summary").click();
+      await card.getByText("Review fields").click();
       await card.getByText("Confirm fields").click();
       await card.getByText("Confirmed ·").waitFor();
     }
@@ -175,9 +175,57 @@ try {
     (await post("archive/" + sid, { archived: true })).status(),
     404,
   );
-  fs.writeFileSync(".data/demo.txt", demo + " " + password + "\n", {
-    mode: 0o600,
-  });
+  await click("New shipment");
+  await field("ref", "MULTI-001");
+  await field("buyer", "Fictional Home Retail");
+  await field("destination", "United Kingdom");
+  await click("New shipment");
+  for (const [n, file] of [
+    "Purchase order.csv",
+    "Commercial invoice.pdf",
+    "Packing list.xlsx",
+  ].entries()) {
+    const card = page
+      .locator("article")
+      .filter({ has: page.locator("b").filter({ hasText: labels[n] }) })
+      .first();
+    await page
+      .getByLabel(labels[n], { exact: true })
+      .setInputFiles("fixtures/documents/multiple/" + file);
+    await card.getByText("Review · v1").waitFor();
+    await card.getByText("Review fields").click();
+    assert.equal(await card.locator("fieldset").count(), n === 2 ? 3 : 2);
+    await card.getByText("Confirm fields").click();
+    await card.getByText("Confirmed ·").waitFor();
+  }
+  await page
+    .getByText("TWL-002 · packed quantity", { exact: true })
+    .first()
+    .waitFor();
+  await page.getByText(/85\/100 · Review recommended/).waitFor();
+  await page.screenshot({ path: "docs/multiple.png", fullPage: true });
+  const packing = page
+    .locator("article")
+    .filter({ has: page.locator("b").filter({ hasText: "Packing list" }) })
+    .first();
+  await packing.getByText("Review fields").click();
+  await packing.locator("[name=Quantity2]").fill("5");
+  await packing.getByText("Confirm fields").click();
+  await page.getByText(/100\/100 · Low/).waitFor();
+  assert.equal(
+    (
+      await (
+        await page.request.get(
+          base + "/api/work/detail/" + (await state()).ships[0].id,
+        )
+      ).json()
+    ).docs[0].source.values.Quantity2,
+    "4",
+  );
+  if (!fs.existsSync(".data/demo.txt"))
+    fs.writeFileSync(".data/demo.txt", demo + " " + password + "\n", {
+      mode: 0o600,
+    });
   console.log("Browser workflow and isolation passed");
 } catch (e) {
   console.error((await page.locator("body").innerText()).slice(0, 650));

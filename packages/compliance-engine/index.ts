@@ -1,4 +1,4 @@
-import Decimal from "decimal.js";
+import { compareItems, itemCount, number, norm, unit } from "./items";
 export type Fields = Record<string, string>;
 export const labels = ["Purchase order", "Commercial invoice", "Packing list"];
 export const common =
@@ -27,7 +27,7 @@ export function review(
 ) {
   const [p = {}, i = {}, l = {}] = data,
     checks: Check[] = [];
-  const norm = (v: string) => v.trim().toLowerCase().replace(/\s+/g, " ");
+  const multi = data.some((d) => d && itemCount(d) > 1);
   function add(
     n: number,
     title: string,
@@ -52,8 +52,6 @@ export function review(
       action,
     });
   }
-  const number = (v: string) =>
-    /^[-]?\d{1,14}(\.\d{1,6})?$/.test(v || "") ? new Decimal(v) : undefined;
   function compare(
     n: number,
     key: string,
@@ -75,7 +73,9 @@ export function review(
         ? undefined
         : numeric
           ? delta?.eq(0)
-          : norm(x) === norm(y),
+          : key === "Unit"
+            ? unit(x) === unit(y)
+            : norm(x) === norm(y),
       labels[a] +
         ": " +
         (x || "—") +
@@ -98,31 +98,57 @@ export function review(
     "Product",
     "SKU",
   ].entries())
+    if (!multi || j < 7)
+      compare(
+        j + 1,
+        key,
+        j === 4 ? 1 : 0,
+        j === 4 ? 2 : 1,
+        [0, 1, 2, 7].includes(j) ? 7 : 15,
+      );
+  const money = !!p.Currency && norm(p.Currency) === norm(i.Currency);
+  if (multi) checks.push(...compareItems(data, money));
+  else {
+    if (p.HS || i.HS) compare(12, "HS");
+    compare(13, "Unit");
+    const same = (a: Fields, b: Fields, k: string) =>
+      !!a[k] &&
+      (k === "Unit"
+        ? unit(a[k]) === unit(b[k])
+        : norm(a[k]) === norm(b[k] || ""));
+    const match = same(p, i, "SKU") && same(p, i, "Unit");
+    compare(14, "Quantity", 0, 1, 15, true, match);
+    const ordered = number(p.Quantity),
+      invoiced = number(i.Quantity);
+    if (match && ordered && invoiced?.gt(0) && ordered.gt(invoiced)) {
+      Object.assign(checks.at(-1)!, {
+        status: "Review",
+        points: 0,
+        title: "Possible partial shipment",
+        action: "Check whether the buyer agreed to partial fulfilment.",
+      });
+    }
+    if (l.SKU && i.SKU && !same(i, l, "SKU")) {
+      compare(9, "SKU", 1, 2);
+      checks.at(-1)!.id = "R009-P";
+    }
+
     compare(
-      j + 1,
-      key,
-      j === 4 ? 1 : 0,
-      j === 4 ? 2 : 1,
-      [0, 1, 2, 7].includes(j) ? 7 : 15,
+      15,
+      "Quantity",
+      1,
+      2,
+      15,
+      true,
+      same(i, l, "SKU") && same(i, l, "Unit"),
     );
-  if (p.HS || i.HS) compare(12, "HS");
-  compare(13, "Unit");
-  const same = (a: Fields, b: Fields, k: string) =>
-    !!a[k] && norm(a[k]) === norm(b[k] || "");
-  const match = same(p, i, "SKU") && same(p, i, "Unit"),
-    money = same(p, i, "Currency");
-  compare(14, "Quantity", 0, 1, 15, true, match);
-  compare(
-    15,
-    "Quantity",
-    1,
-    2,
-    15,
-    true,
-    same(i, l, "SKU") && same(i, l, "Unit"),
+    compare(16, "Price", 0, 1, 15, true, match && money);
+  }
+  const derived = checks.some(
+    (c) =>
+      /^R0(10|11|14|16)(-|$)/.test(c.id) &&
+      ["Review", "Fail"].includes(c.status),
   );
-  compare(16, "Price", 0, 1, 15, true, match && money);
-  const priceFailed = checks.at(-1)?.status === "Fail";
   const q = number(i.Quantity),
     r = number(i.Price),
     t = number(i.Total),
@@ -131,29 +157,32 @@ export function review(
     disc = number(i.Discount),
     g = number(l.Gross),
     net = number(l.Net);
-  add(
-    17,
-    "Invoice calculation",
-    q && r && (line || t)
-      ? q
-          .mul(r)
-          .toDecimalPlaces(2)
-          .eq((line || t)!)
-      : undefined,
-    `Invoice · ${i.Quantity || "?"} × ${i.Price || "?"} vs ${i.Line || i.Total || "?"}`,
-  );
-  if (sub || line)
+  if (!multi)
+    add(
+      17,
+      "Invoice calculation",
+      q && r && (line || t)
+        ? q
+            .mul(r)
+            .toDecimalPlaces(2)
+            .eq((line || t)!)
+        : undefined,
+      `Invoice · ${i.Quantity || "?"} × ${i.Price || "?"} vs ${i.Line || i.Total || "?"}`,
+    );
+  if (!multi && (sub || line))
     add(
       18,
       "Single line subtotal",
       line && sub ? line.eq(sub) : undefined,
       `Invoice · ${i.Line} vs ${i.Subtotal}`,
     );
-  if (sub || disc)
+  if (i.Subtotal || i.Discount)
     add(
       19,
       "Grand total",
-      sub && t ? sub.minus(disc || 0).eq(t) : undefined,
+      sub && t && (!i.Discount || disc)
+        ? sub.minus(disc || 0).eq(t)
+        : undefined,
       `Invoice · ${i.Subtotal} less ${i.Discount || 0} vs ${i.Total}`,
     );
   compare(20, "Currency");
@@ -164,15 +193,7 @@ export function review(
       disc && sub ? disc.gte(0) && disc.lte(sub) : undefined,
       "Invoice · " + i.Discount + " of " + i.Subtotal,
     );
-  compare(
-    37,
-    "Total",
-    0,
-    1,
-    priceFailed || checks.some((c) => c.id === "R014" && c.points) ? 0 : 15,
-    true,
-    money,
-  );
+  compare(37, "Total", 0, 1, derived ? 0 : 15, true, money);
   checks.at(-1)!.title =
     "Commercial value " +
     (money ? i.Currency : "") +
@@ -245,14 +266,15 @@ export function review(
     p.Total,
     i.Total,
   ];
-  add(
-    35,
-    "Quantities and amounts",
-    nums.every(Boolean)
-      ? nums.every((v, j) => (j < 3 ? number(v)?.gt(0) : number(v)?.gte(0)))
-      : undefined,
-    nums.join(" / "),
-  );
+  if (!multi)
+    add(
+      35,
+      "Quantities and amounts",
+      nums.every(Boolean)
+        ? nums.every((v, j) => (j < 3 ? number(v)?.gt(0) : number(v)?.gte(0)))
+        : undefined,
+      nums.join(" / "),
+    );
   if (i.Terms || p.Terms) compare(36, "Terms", 0, 1, 7);
   const score = Math.max(0, 100 - checks.reduce((a, c) => a + c.points, 0)),
     done = checks.filter((c) => c.status !== "Incomplete").length;
@@ -261,12 +283,18 @@ export function review(
       ? "Incomplete review"
       : checks.some((c) => c.points === 30)
         ? "Critical finding"
-        : score >= 90
-          ? "Low detected risk"
-          : score >= 70
-            ? "Review recommended"
-            : score >= 50
-              ? "Significant review required"
-              : "High detected risk";
+        : score >= 90 &&
+            checks.some(
+              (c) =>
+                c.status === "Review" || (c.status === "Fail" && !c.points),
+            )
+          ? "Review recommended"
+          : score >= 90
+            ? "Low detected risk"
+            : score >= 70
+              ? "Review recommended"
+              : score >= 50
+                ? "Significant review required"
+                : "High detected risk";
   return { score, band, done, total: checks.length, checks };
 }

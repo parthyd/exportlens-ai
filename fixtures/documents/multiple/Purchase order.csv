@@ -1,0 +1,17 @@
+Buyer,Fictional Home Retail
+Seller,Fictional Textiles
+Address,Manchester
+PO,PO-002
+Destination,United Kingdom
+Origin,India
+Incoterm,FOB
+Place,Nhava Sheva
+Transport,Sea
+Date,2026-04-15
+Currency,USD
+Subtotal,145.00
+Discount,0
+Total,145.00
+SKU,Product,Quantity,Unit,HS,Price,Line
+CBS-001,Cotton sheet,10,sets,001234,12.50,125.00
+TWL-002,Hand towel,5,pcs,004321,4.00,20.00

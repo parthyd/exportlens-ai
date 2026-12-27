@@ -59,3 +59,79 @@ test("invalid route dates and unexpected ownership fields are rejected", () => {
   ).toThrow();
   expect(() => validate("Shipment", { ...shipment, owner: "other" })).toThrow();
 });
+const two = {
+  ...order,
+  Quantity: "2",
+  Price: "10",
+  Line: "20",
+  Total: "22",
+  Subtotal: "22",
+  SKU2: "B",
+  Product2: "Cloth",
+  Quantity2: "1",
+  Price2: "2",
+  Unit2: "pcs",
+  Line2: "2",
+};
+const split = {
+  ...two,
+  Quantity: "1",
+  Quantity3: "1",
+  SKU3: "A1",
+  Product3: "Set",
+  Unit3: "set",
+  Unit2: "pieces",
+};
+test("aggregate split quantities only in compatible units", () => {
+  const a = review([two, two, split], true);
+  expect(
+    a.checks.filter((c) => c.id.startsWith("R015")).map((c) => c.status),
+  ).toEqual(["Pass", "Pass"]);
+  const b = review([two, two, { ...split, Unit3: "kg" }], true);
+  expect(b.checks.find((c) => c.id.startsWith("R015"))?.status).toBe(
+    "Incomplete",
+  );
+});
+test("partial shipment retains evidence without double penalty", () => {
+  const partial = {
+    ...two,
+    Quantity: "1",
+    Line: "10",
+    Total: "12",
+    Subtotal: "12",
+  };
+  const r = review([two, partial, partial], true);
+  expect(r.checks.find((c) => c.id.startsWith("R014"))).toMatchObject({
+    status: "Review",
+    points: 0,
+  });
+  expect(r.checks.find((c) => c.id === "R037")?.points).toBe(0);
+});
+test("unexpected invoice item and omitted order SKU produce distinct evidence", () => {
+  const result = review([two, { ...two, SKU2: "C" }, split], true);
+  expect(
+    result.checks.some((c) => c.id.startsWith("R011") && c.status === "Fail"),
+  ).toBe(true);
+  expect(result.checks.some((c) => c.id.startsWith("R010"))).toBe(true);
+});
+test("cross-currency line prices stay incomplete", () => {
+  const result = review([two, { ...two, Currency: "GBP" }, split], true);
+  expect(
+    result.checks.filter((c) => c.id.startsWith("R016")).map((c) => c.status),
+  ).toEqual(["Incomplete", "Incomplete"]);
+});
+test("partial single line remains a review suggestion", () => {
+  const partial = { ...order, Quantity: "500", Total: "6250" };
+  const result = review([order, partial, partial], true);
+  expect(result.checks.find((c) => c.id === "R014")).toMatchObject({
+    status: "Review",
+    points: 0,
+  });
+  expect(result.checks.find((c) => c.id === "R037")?.points).toBe(0);
+});
+test("a missing classification on one item cannot pass an HS comparison", () => {
+  const result = review([{ ...two, HS2: "004321" }, two, split], true);
+  expect(result.checks.find((c) => c.id.startsWith("R012"))?.status).toBe(
+    "Incomplete",
+  );
+});

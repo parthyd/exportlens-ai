@@ -8,7 +8,12 @@ import { fromNodeHeaders } from "better-auth/node";
 import { randomBytes, randomUUID, createHash } from "node:crypto";
 import fs from "node:fs";
 import { z } from "zod";
-import { review } from "../../packages/compliance-engine/index";
+import {
+  itemCount,
+  itemKeys,
+  fieldKey,
+} from "../../packages/compliance-engine/items";
+import { keys, review } from "../../packages/compliance-engine/index";
 process.umask(0o077);
 fs.mkdirSync(".data", { recursive: true });
 if (!fs.existsSync(".data/key"))
@@ -320,11 +325,9 @@ api.all("/api/work/*", async (req, res) => {
         )
         .get(id)
     )
-      return res
-        .code(409)
-        .send({
-          message: "Wait for document processing to finish before archiving.",
-        });
+      return res.code(409).send({
+        message: "Wait for document processing to finish before archiving.",
+      });
     const { archived } = z.object({ archived: z.boolean() }).parse(req.body);
     return atomic(() => {
       db.prepare("UPDATE ship SET archived=?,updated=? WHERE id=?").run(
@@ -437,8 +440,25 @@ api.all("/api/work/*", async (req, res) => {
     docs(id).find((d) => d.kind === doc.kind)?.id === arg
   ) {
     const fields = z
-      .record(z.string().regex(/^[A-Za-z]+$/), z.string().trim().max(180))
+      .record(
+        z.string().regex(/^[A-Za-z]+[0-9]{0,2}$/),
+        z.string().trim().max(180),
+      )
       .parse(req.body);
+    const count = itemCount(fields);
+    const allowed = new Set(keys(doc.kind));
+    if (count > 50 || count < itemCount(doc.fields))
+      return res
+        .code(400)
+        .send({ message: "Keep all extracted rows, up to 50 lines." });
+    for (let index = 1; index < count; index++) {
+      if (!Object.hasOwn(fields, fieldKey("SKU", index)))
+        return res.code(400).send();
+      for (const key of itemKeys)
+        if (allowed.has(key)) allowed.add(fieldKey(key, index));
+    }
+    if (Object.keys(fields).some((k) => !allowed.has(k)))
+      return res.code(400).send();
     db.prepare("UPDATE doc SET fields=?,state='Confirmed' WHERE id=?").run(
       JSON.stringify(fields),
       arg,
