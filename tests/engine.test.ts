@@ -41,3 +41,21 @@ test("decimal multiplication is exact", () =>
       true,
     ).checks.find((c) => c.id === "R017")?.status,
   ).toBe("Pass"));
+import { importRows, validate } from "../apps/api/records";
+test("CSV handles embedded commas, normalizes currency and rejects duplicate headers", () => {
+  expect(
+    importRows("Buyers", 'buyer,destination,currency\n"Retail, Ltd",UK,usd')[0],
+  ).toEqual({ buyer: "Retail, Ltd", destination: "UK", currency: "USD" });
+  expect(() => importRows("Products", "sku,sku,product\nx,y,Z")).toThrow();
+});
+test("invalid route dates and unexpected ownership fields are rejected", () => {
+  const shipment = { ref: "F1", buyer: "Example", destination: "UK" };
+  expect(() =>
+    validate("Shipment", {
+      ...shipment,
+      shipmentDate: "2026-08-02",
+      arrivalDate: "2026-08-01",
+    }),
+  ).toThrow();
+  expect(() => validate("Shipment", { ...shipment, owner: "other" })).toThrow();
+});

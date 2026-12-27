@@ -43,10 +43,29 @@ try {
   );
   await page.setViewportSize({ width: 1280, height: 850 });
   const demo = await account();
-  await click("New shipment");
-  await field("ref", "EXP-2026-001");
+  await click("Buyers");
+  await click("New buyer");
   await field("buyer", "Northstar Home Retail Ltd");
   await field("destination", "United Kingdom");
+  await field("currency", "usd");
+  await click("Save changes");
+  await page.getByText("Directory updated.").waitFor();
+  await click("Shipments");
+  await click("Products");
+  await page.getByText("Import CSV").click();
+  await page.locator("input[type=file]").setInputFiles({
+    name: "fictional.csv",
+    mimeType: "text/csv",
+    buffer: Buffer.from("product,sku,unit\nCotton Bedsheet Set,CBS-001,sets"),
+  });
+  await page.getByText("Directory updated.").waitFor();
+  await click("Shipments");
+  await click("New shipment");
+  await field("ref", "EXP-2026-001");
+  await page.getByLabel("Saved buyers").selectOption({ index: 1 });
+  await page.getByLabel("Saved products").selectOption({ index: 1 });
+  assert.equal(await page.locator("[name=sku]").inputValue(), "CBS-001");
+  assert.equal(await page.locator("[name=currency]").inputValue(), "USD");
   await click("New shipment");
   for (const folder of ["original", "corrected"]) {
     for (let k = folder === "original" ? 0 : 1; k < 3; k++) {
@@ -77,10 +96,83 @@ try {
   }
   const sid = (await (await page.request.get(base + "/api/work/state")).json())
     .ships[0].id;
+  const state = async () =>
+    await (await page.request.get(base + "/api/work/state")).json();
+  const entry = (await state()).entries[0].id;
+  const post = async (path: string, data: object) =>
+    page.request.post(base + "/api/work/" + path, {
+      headers: { origin: base },
+      data,
+    });
+  assert.equal(
+    (
+      await post("directory/Products", {
+        action: "import",
+        csv: "product,sku\nSecond,ABC\nDuplicate,CBS-001",
+      })
+    ).status(),
+    400,
+  );
+  assert.equal((await state()).entries.length, 2);
+  await click("Edit shipment");
+  await field("reviewer", "Test reviewer");
+  await field("origin", "Fictional origin");
+  await field("ref", "EXP-2026-002");
+  await click("Save changes");
+  await page.getByRole("heading", { name: "EXP-2026-002" }).waitFor();
+  await page
+    .getByText(/Fictional origin → United Kingdom · Review completed/)
+    .waitFor();
+  const history = (
+    await (await page.request.get(base + "/api/work/detail/" + sid)).json()
+  ).history;
+  assert.equal(history[0].snapshot.ref, "EXP-2026-002");
+  assert.equal(history[1].snapshot.ref, "EXP-2026-001");
+  await click("Duplicate");
+  await field("ref", "DRAFT-COPY");
+  assert.equal(
+    await page.locator("[name=reviewer]").inputValue(),
+    "Test reviewer",
+  );
+  await click("Save changes");
+  await page.getByRole("heading", { name: "DRAFT-COPY" }).waitFor();
+  assert.equal(await page.getByText("Awaiting upload").count(), 3);
+  await click("Archive");
+  await page.getByText(/Archived · Read only/).waitFor();
+  const copy = (await state()).ships[0];
+  assert.equal((await post("run/" + copy.id, {})).status(), 409);
+  await click("Restore");
+  await page.getByRole("button", { name: "Archive", exact: true }).waitFor();
+  await click("Archive");
+  await page.getByText(/Archived · Read only/).waitFor();
+  await click("Shipments");
+  await page.getByText("DRAFT-COPY", { exact: true }).waitFor();
+  await click("Clear filters");
+  await page.getByText("EXP-2026-002", { exact: true }).waitFor();
+  const csv = page.waitForEvent("download");
+  await click("Export CSV");
+  const exported = fs.readFileSync(await (await csv).path(), "utf8");
+  assert.ok(
+    exported.includes("EXP-2026-002") && !exported.includes("DRAFT-COPY"),
+  );
+  await click("Products");
+  page.once("dialog", (d) => d.accept());
+  await click("Remove");
+  await page.getByText("Directory updated.").waitFor();
+  assert.equal((await state()).ships[1].metadata.sku, "CBS-001");
   await click("Sign out");
   await account();
   assert.equal(
     (await page.request.get(base + "/api/work/detail/" + sid)).status(),
+    404,
+  );
+  assert.equal((await state()).entries.length, 0);
+  assert.equal(
+    (await post("directory/Buyers", { action: "remove", id: entry })).status(),
+    404,
+  );
+  assert.equal(
+    (await post("archive/" + sid, { archived: true })).status(),
     404,
   );
   fs.writeFileSync(".data/demo.txt", demo + " " + password + "\n", {

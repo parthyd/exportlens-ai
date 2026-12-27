@@ -1,5 +1,7 @@
 "use client";
-import { useState, useEffect, FormEvent } from "react";
+import { Editor, DirectoryView } from "./records";
+import { Entry, columns, title } from "../../../packages/shared/records";
+import { useRef, useState, useEffect, FormEvent } from "react";
 import {
   ScanLine,
   ArrowRight,
@@ -27,6 +29,7 @@ type Report = {
   total: number;
   ack: Fields;
   versions: string[];
+  snapshot?: Fields;
 };
 type Shipment = {
   id: string;
@@ -34,7 +37,25 @@ type Shipment = {
   buyer: string;
   destination: string;
   latest: Report;
+  stages: string[];
+  metadata: Fields;
+  archived: number;
+  updated: string;
+  created: string;
 };
+function stage(x: Shipment) {
+  if (x.archived) return "Archived";
+  if (!x.stages.length) return "Draft";
+  if (x.stages.some((v) => ["Queued", "Reading"].includes(v)))
+    return "Extracting";
+  if (x.stages.includes("Manual")) return "Extraction failed";
+  if (x.stages.includes("Review")) return "Extraction review";
+  if (x.stages.length < 3) return "Documents pending";
+  return x.latest.done !== x.latest.total ||
+    x.latest.checks.some((c) => c.points)
+    ? "Review required"
+    : "Review completed";
+}
 type Doc = {
   id: string;
   filename: string;
@@ -48,7 +69,12 @@ type Detail = {
   history: Report[];
   events: { message: string; created: string }[];
 };
-type State = { org?: Fields; user: string; ships: Shipment[] };
+type State = {
+  org?: Fields;
+  user: string;
+  entries: Entry[];
+  ships: Shipment[];
+};
 const disclaimer =
   "Internal document review only. No regulatory checks, customs clearance or legal certification.";
 async function api(path: string, body?: object) {
@@ -79,6 +105,7 @@ function save(name: string, data: Blob) {
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
 async function exportReview(s: Shipment, r: Report, csv = false) {
+  if (r.snapshot) s = { ...s, ...r.snapshot };
   const rows = r.checks.map((c) => [
     c.id,
     c.title,
@@ -184,6 +211,8 @@ export default function Home() {
     [error, warn] = useState(""),
     [message, say] = useState(""),
     [search, filter] = useState(""),
+    [options, configure] = useState<Fields>({}),
+    [number, jump] = useState(1),
     [preview, display] = useState<Doc>();
   const s = state?.ships.find((x) => x.id === id);
   function go(m: string) {
@@ -199,26 +228,33 @@ export default function Home() {
       warn((e as Error).message);
     }
   }
+  const generation = useRef(0),
+    active = useRef("");
   async function refresh(sid = id) {
+    if (active.current !== sid) return;
+    const ticket = ++generation.current;
     const result = await api("work/state");
+    const data = sid && result ? await api("work/detail/" + sid) : undefined;
+    if (ticket !== generation.current) return;
     set(result);
-    if (sid && result) show(await api("work/detail/" + sid));
+    show(data);
   }
   useEffect(() => {
     if (location.search.includes("token=")) go("Reset password");
     void run(() => refresh());
   }, []);
-  const pending = detail?.docs.some((d) =>
-    ["Queued", "Reading"].includes(d.state),
-  );
+  const pending =
+    (!id && state?.ships.some((x) => stage(x) === "Extracting")) ||
+    detail?.docs.some((d) => ["Queued", "Reading"].includes(d.state));
   useEffect(() => {
     if (pending) {
       const t = setTimeout(() => run(() => refresh()), 900);
       return () => clearTimeout(t);
     }
-  }, [detail, id, pending]);
+  }, [detail, state, id, pending]);
   async function open(sid: string) {
     display(undefined);
+    active.current = sid;
     select(sid);
     show(undefined);
     go("Welcome");
@@ -256,27 +292,80 @@ export default function Home() {
       }
       if (form === "Sign in") await api("auth/sign-in/email", input);
       if (form === "Create organization") await api("work/org", input);
-      if (form === "New shipment")
-        return open((await api("work/create", input)).id);
+
       go("Welcome");
       await refresh();
     });
   }
   const fields: Record<string, string[]> = {
     "Create organization": ["name", "city"],
-    "New shipment": ["ref", "buyer", "destination"],
+
     Register: ["name", "email", "password"],
     "Sign in": ["email", "password"],
     "Forgot password": ["email"],
     "Reset password": ["password"],
   };
-  const ships = state?.ships || [],
-    visible = ships.filter((x) =>
-      [x.buyer, x.ref, x.destination]
+  const ships = (state?.ships || []).filter(
+    (x) => !!x.archived === (options.scope === "Archived"),
+  );
+  const visible = ships.filter(
+    (x) =>
+      [x.buyer, x.ref, x.destination, x.metadata.product, x.metadata.sku]
         .join(" ")
         .toLowerCase()
-        .includes(search.toLowerCase()),
+        .includes(search.toLowerCase()) &&
+      (!options.destination || options.destination === x.destination) &&
+      (!options.status || options.status === stage(x)) &&
+      (!options.band || options.band === x.latest.band) &&
+      (!options.reviewer || options.reviewer === x.metadata.reviewer) &&
+      (!options.from || x.created.slice(0, 10) >= options.from) &&
+      (!options.to || x.created.slice(0, 10) <= options.to),
+  );
+  if (options.sort === "Reference")
+    visible.sort((a, b) => a.ref.localeCompare(b.ref));
+  if (options.sort === "Oldest") visible.reverse();
+  if (options.sort === "Recently edited")
+    visible.sort((a, b) => b.updated.localeCompare(a.updated));
+  const pages = Math.max(1, Math.ceil(visible.length / 10)),
+    page = Math.min(number, pages);
+  function exportList() {
+    const rows = [
+      columns.Shipment.concat("status", "review", "coverage"),
+      ...visible.map((x) => {
+        const values: Fields = {
+          ...x.metadata,
+          buyer: x.buyer,
+          ref: x.ref,
+          destination: x.destination,
+        };
+        return columns.Shipment.map((k) => values[k] || "").concat(
+          stage(x),
+          x.latest.band,
+          x.latest.done + "/" + x.latest.total,
+        );
+      }),
+    ];
+    save(
+      "shipments.csv",
+      new Blob(
+        [
+          rows
+            .map((row) =>
+              row
+                .map(
+                  (v) =>
+                    '"' +
+                    v.replace(/^[=+@-]/, "'$&").replaceAll('"', '""') +
+                    '"',
+                )
+                .join(","),
+            )
+            .join("\r\n"),
+        ],
+        { type: "text/csv" },
+      ),
     );
+  }
   const r = detail?.history[0];
   const issues = (report: Report) =>
     report.checks.filter((c) => c.status !== "Pass");
@@ -315,6 +404,50 @@ export default function Home() {
         {message && <p>{message}</p>}
         {state === undefined ? (
           "Loading workspace…"
+        ) : state && (form === "Buyers" || form === "Products") ? (
+          <DirectoryView
+            key={form}
+            kind={form}
+            entries={state.entries}
+            back={() => go("Welcome")}
+            mutate={async (payload) => {
+              const result = await api("work/directory/" + form, payload);
+              await refresh();
+              return result.count || 1;
+            }}
+          />
+        ) : state &&
+          ["New shipment", "Edit shipment", "Duplicate shipment"].includes(
+            form,
+          ) ? (
+          <Editor
+            kind="Shipment"
+            heading={form}
+            entries={state.entries}
+            initial={
+              s
+                ? {
+                    ...s.metadata,
+                    buyer: s.buyer,
+                    destination: s.destination,
+                    ref: form === "Duplicate shipment" ? "" : s.ref,
+                  }
+                : { origin: "India" }
+            }
+            cancel={() => go("Welcome")}
+            save={(values) =>
+              run(async () => {
+                const result = await api(
+                  form === "Edit shipment" ? "work/edit/" + id : "work/create",
+                  values,
+                );
+                configure({});
+                filter("");
+                jump(1);
+                await open(result.id);
+              })
+            }
+          />
         ) : fields[form] ? (
           <form className="panel auth" onSubmit={submit}>
             <small>EXPORTLENS AI</small>
@@ -355,15 +488,6 @@ export default function Home() {
                   Register
                 </button>
               </>
-            )}
-            {form === "New shipment" && (
-              <button
-                type="button"
-                className="plain"
-                onClick={() => go("Welcome")}
-              >
-                Cancel
-              </button>
             )}
           </form>
         ) : !state ? (
@@ -414,14 +538,27 @@ export default function Home() {
                 <small>WORKSPACE / INDIA</small>
                 <h2>Shipments</h2>
               </div>
-              <button onClick={() => go("New shipment")}>
-                <Plus />
-                New shipment
-              </button>
+              <div className="actions">
+                <button className="light" onClick={() => go("Buyers")}>
+                  Buyers
+                </button>
+                <button className="light" onClick={() => go("Products")}>
+                  Products
+                </button>
+                <button onClick={() => go("New shipment")}>
+                  <Plus />
+                  New shipment
+                </button>
+              </div>
             </div>
             <div className="grid">
               {[
-                ["All shipments", ships.length],
+                [
+                  options.scope === "Archived"
+                    ? "Archived shipments"
+                    : "Active shipments",
+                  ships.length,
+                ],
                 [
                   "Incomplete",
                   ships.filter((x) => x.latest.done < x.latest.total).length,
@@ -443,9 +580,80 @@ export default function Home() {
                 placeholder="Search reference, buyer or destination"
                 aria-label="Search"
                 value={search}
-                onChange={(e) => filter(e.target.value)}
+                onChange={(e) => {
+                  filter(e.target.value);
+                  jump(1);
+                }}
               />
-              {visible.map((x) => (
+              <div className="filters">
+                {Object.entries({
+                  scope: ["Active", "Archived"],
+                  sort: ["Newest", "Oldest", "Reference", "Recently edited"],
+                  destination: [
+                    "",
+                    ...new Set(ships.map((x) => x.destination)),
+                  ],
+                  status: ["", ...new Set(ships.map(stage))],
+                  band: ["", ...new Set(ships.map((x) => x.latest.band))],
+                  reviewer: [
+                    "",
+                    ...new Set(
+                      ships.map((x) => x.metadata.reviewer).filter(Boolean),
+                    ),
+                  ],
+                  from: [],
+                  to: [],
+                }).map(([k, choices]) => {
+                  const bind = {
+                    value: options[k] || choices[0] || "",
+                    onChange: (
+                      e: React.ChangeEvent<
+                        HTMLSelectElement | HTMLInputElement
+                      >,
+                    ) => {
+                      configure({ ...options, [k]: e.target.value });
+                      jump(1);
+                    },
+                  };
+                  return (
+                    <label key={k}>
+                      {k === "band"
+                        ? "Review"
+                        : k === "from" || k === "to"
+                          ? "Created " + k
+                          : k}
+                      {choices.length ? (
+                        <select {...bind}>
+                          {choices.map((v) => (
+                            <option key={v} value={v}>
+                              {v || "All"}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <input type="date" {...bind} />
+                      )}
+                    </label>
+                  );
+                })}
+              </div>
+              <div className="row">
+                <span>{visible.length} results</span>
+                <button
+                  className="plain"
+                  onClick={() => {
+                    configure({});
+                    filter("");
+                    jump(1);
+                  }}
+                >
+                  Clear filters
+                </button>
+                <button className="plain" onClick={exportList}>
+                  Export CSV
+                </button>
+              </div>
+              {visible.slice((page - 1) * 10, page * 10).map((x) => (
                 <button
                   className="list"
                   key={x.id}
@@ -455,13 +663,28 @@ export default function Home() {
                   <span>
                     {x.buyer} · {x.destination}
                   </span>
+                  <small>{stage(x)}</small>
                   {x.latest.band}
                   <ArrowRight />
                 </button>
               ))}
+              {pages > 1 && (
+                <div className="row">
+                  <button disabled={page === 1} onClick={() => jump(page - 1)}>
+                    Previous
+                  </button>
+                  {page} / {pages}
+                  <button
+                    disabled={page === pages}
+                    onClick={() => jump(page + 1)}
+                  >
+                    Next
+                  </button>
+                </div>
+              )}
               {!visible.length && (
                 <p>
-                  {ships.length
+                  {ships.length || options.scope === "Archived"
                     ? "No matching shipments."
                     : "Create your first shipment to compare three documents."}
                 </p>
@@ -480,20 +703,72 @@ export default function Home() {
               <div>
                 <h2>{s.ref}</h2>
                 <p>
-                  {s.buyer} · India → {s.destination}
+                  {s.buyer} · {s.metadata.origin || "India"} → {s.destination} ·{" "}
+                  {stage(s)}
                 </p>
               </div>
-              <button
-                onClick={() =>
-                  run(async () => {
-                    await api("work/run/" + id, {});
-                    await refresh();
-                  })
-                }
-              >
-                Run review
-              </button>
+              <div className="actions">
+                <button
+                  className="light"
+                  onClick={() => go("Duplicate shipment")}
+                >
+                  Duplicate
+                </button>
+                <button
+                  className="light"
+                  onClick={() =>
+                    run(async () => {
+                      await api("work/archive/" + id, {
+                        archived: !s.archived,
+                      });
+                      configure({ scope: s.archived ? "Active" : "Archived" });
+                      await refresh();
+                    })
+                  }
+                >
+                  {s.archived ? "Restore" : "Archive"}
+                </button>
+                {s.archived ? (
+                  <strong>Archived · Read only</strong>
+                ) : (
+                  <>
+                    <button
+                      className="light"
+                      onClick={() => go("Edit shipment")}
+                    >
+                      Edit shipment
+                    </button>
+                    <button
+                      onClick={() =>
+                        run(async () => {
+                          await api("work/run/" + id, {});
+                          await refresh();
+                        })
+                      }
+                    >
+                      Run review
+                    </button>
+                  </>
+                )}
+              </div>
             </div>
+            <details className="panel">
+              <summary>Shipment details</summary>
+              <div className="inputs">
+                {Object.entries(s.metadata)
+                  .filter(([, v]) => v)
+                  .map(([k, v]) => (
+                    <div key={k}>
+                      <b>{title(k)}</b>
+                      <p>{v}</p>
+                    </div>
+                  ))}
+                <div>
+                  Created {s.created.slice(0, 10)} · Updated{" "}
+                  {s.updated.slice(0, 10)}
+                </div>
+              </div>
+            </details>
             <article className="panel row">
               <div>
                 <small>
@@ -535,26 +810,28 @@ export default function Home() {
                         ? d.state + " · v" + versions.length
                         : "Awaiting upload"}
                     </p>
-                    <label className="upload">
-                      <UploadCloud />
-                      {d ? "Replace" : "Upload"}
-                      <input
-                        aria-label={label}
-                        type="file"
-                        onChange={(e) => {
-                          const f = e.target.files?.[0];
-                          if (f) {
-                            const data = new FormData();
-                            data.append("file", f);
-                            e.target.value = "";
-                            void run(async () => {
-                              await api("work/upload/" + id + "/" + n, data);
-                              await refresh();
-                            });
-                          }
-                        }}
-                      />
-                    </label>
+                    {!s.archived && (
+                      <label className="upload">
+                        <UploadCloud />
+                        {d ? "Replace" : "Upload"}
+                        <input
+                          aria-label={label}
+                          type="file"
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            if (f) {
+                              const data = new FormData();
+                              data.append("file", f);
+                              e.target.value = "";
+                              void run(async () => {
+                                await api("work/upload/" + id + "/" + n, data);
+                                await refresh();
+                              });
+                            }
+                          }}
+                        />
+                      </label>
+                    )}
                     {versions.map((v, j) => (
                       <div key={v.id}>
                         <a href={"/api/work/file/" + id + "/" + v.id}>
@@ -599,10 +876,14 @@ export default function Home() {
                               d.source.values[k] !== d.fields[k]
                                 ? " · extracted " + d.source.values[k]
                                 : ""}
-                              <input name={k} defaultValue={d.fields[k]} />
+                              <input
+                                readOnly={!!s.archived}
+                                name={k}
+                                defaultValue={d.fields[k]}
+                              />
                             </label>
                           ))}
-                          <button>
+                          <button disabled={!!s.archived}>
                             <CheckCircle2 />
                             Confirm fields
                           </button>
@@ -626,6 +907,7 @@ export default function Home() {
                   {r.ack[c.id] ? (
                     <p>Acknowledged · {r.ack[c.id]}</p>
                   ) : (
+                    !s.archived &&
                     c.status !== "Incomplete" && (
                       <button
                         className="plain"

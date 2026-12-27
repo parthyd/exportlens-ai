@@ -44,3 +44,22 @@ Use Chrome with the running server and run `pnpm browser` in another terminal to
 
 ## Troubleshooting
 Node SQLite requires a modern runtime. Check node -v if authentication startup fails. Keep ports 3000, 4000 and 8010 available. Check http://127.0.0.1:8010/docs for extraction service health. If extraction fails, edit fields manually. Image extraction requires the tesseract executable on PATH. Use one server instance per data directory. Never publish the development server or .data.
+
+## Manage shipments and directories
+Open Buyers or Products to create, edit, filter or remove reusable records. Import CSV accepts UTF-8 files up to 500 KB with a header and up to 500 data rows. Expand Import CSV for all supported column names. A duplicate buyer name or SKU within your workspace cancels the batch. Example fictional files follow.
+
+```csv
+buyer,destination,currency,incoterm
+Northstar Home Retail Ltd,United Kingdom,USD,FOB
+```
+
+```csv
+product,sku,unit,origin
+Cotton Bedsheet Set,CBS-001,sets,India
+```
+
+Choose a saved record in the shipment editor to copy its details. Shipments retain their own values after directory changes. Duplicate creates a fresh draft with a new reference and no documents. Edit shipment records a fresh review and preserves earlier report headers. Archive moves a shipment into the Archived scope, where it remains readable and downloadable. Restore it to resume editing. Archive is unavailable while files are processing.
+
+Use the dashboard filters to narrow by creation date (UTC), reviewer, destination, status or review outcome. Export CSV includes all matching rows across pages. Reviewer is a free-text assignment. It grants no access. The local dashboard loads the full workspace in memory. Entered metadata does not contribute to document comparison scores.
+
+The Chrome test edits the sample reference to EXP-2026-002, changes its origin to a fictional value and leaves one archived duplicate. Its previous reports keep the initial reference.

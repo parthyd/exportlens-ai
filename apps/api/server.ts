@@ -1,3 +1,4 @@
+import { validate, importRows } from "./records";
 import Fastify from "fastify";
 import multipart from "@fastify/multipart";
 import { DatabaseSync } from "node:sqlite";
@@ -46,6 +47,36 @@ CREATE TABLE IF NOT EXISTS doc(id TEXT PRIMARY KEY,ship TEXT,kind INTEGER,filena
 CREATE TABLE IF NOT EXISTS report(id TEXT PRIMARY KEY,ship TEXT,result TEXT,created TEXT);
 CREATE TABLE IF NOT EXISTS event(ship TEXT,message TEXT,created TEXT);
 UPDATE doc SET state='Queued' WHERE state='Reading'`);
+db.exec(
+  "CREATE TABLE IF NOT EXISTS directory(id TEXT PRIMARY KEY,owner TEXT,kind TEXT,identity TEXT,fields TEXT,UNIQUE(owner,kind,identity))",
+);
+function atomic<T>(fn: () => T) {
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const value = fn();
+    db.exec("COMMIT");
+    return value;
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+}
+if (
+  !db
+    .prepare("PRAGMA table_info(ship)")
+    .all()
+    .some((c) => c.name === "metadata")
+)
+  atomic(() => {
+    db.exec(`ALTER TABLE ship ADD COLUMN metadata TEXT NOT NULL DEFAULT '{}';
+ ALTER TABLE ship ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
+ ALTER TABLE ship ADD COLUMN updated TEXT;
+ UPDATE ship SET updated=created;
+ UPDATE report SET result=json_set(result,'$.snapshot',json((SELECT json_object('ref',ref,'buyer',buyer,'destination',destination) FROM ship WHERE id=report.ship)))`);
+  });
+db.exec(
+  "CREATE INDEX IF NOT EXISTS doc_kind ON doc(ship,kind); CREATE INDEX IF NOT EXISTS report_ship ON report(ship)",
+);
 const api = Fastify();
 await api.register(multipart, {
   limits: { fileSize: 8 * 1024 * 1024, files: 1 },
@@ -102,6 +133,9 @@ function analyze(id: string) {
       current.every((d) => d?.state === "Confirmed"),
       duplicate,
     ),
+    snapshot: db
+      .prepare("SELECT ref,buyer,destination FROM ship WHERE id=?")
+      .get(id),
     versions: current.map((d) => d?.id),
     ack: {},
   };
@@ -162,13 +196,25 @@ api.all("/api/work/*", async (req, res) => {
     return {
       org,
       user: session.user.email,
+      entries: db
+        .prepare(
+          "SELECT id,kind,fields FROM directory WHERE owner=? ORDER BY identity",
+        )
+        .all(owner)
+        .map((x) => ({
+          id: x.id,
+          kind: x.kind,
+          values: JSON.parse(String(x.fields)),
+        })),
       ships: db
         .prepare(
-          "SELECT *, (SELECT result FROM report WHERE ship=ship.id ORDER BY rowid DESC LIMIT 1) AS latest FROM ship WHERE owner=? ORDER BY rowid DESC",
+          "SELECT *, (SELECT json_group_array(state) FROM doc WHERE rowid IN (SELECT MAX(rowid) FROM doc WHERE ship=ship.id GROUP BY kind)) AS stages, (SELECT result FROM report WHERE ship=ship.id ORDER BY rowid DESC LIMIT 1) AS latest FROM ship WHERE owner=? ORDER BY rowid DESC",
         )
         .all(owner)
         .map((s) => ({
           ...s,
+          metadata: JSON.parse(String(s.metadata)),
+          stages: JSON.parse(String(s.stages)),
           latest: s.latest && JSON.parse(String(s.latest)),
         })),
     };
@@ -178,29 +224,136 @@ api.all("/api/work/*", async (req, res) => {
     return {};
   }
   if (!org) return res.code(403).send();
-  if (post && op === "create") {
-    const { ref, buyer, destination } = z
-      .object({ ref: str, buyer: str, destination: str })
-      .parse(req.body);
-    const sid = randomUUID();
-    db.prepare("INSERT INTO ship VALUES(?,?,?,?,?,?)").run(
-      sid,
-      owner,
-      ref,
-      buyer,
-      destination,
-      now(),
-    );
-    event(sid, "Shipment created");
-    analyze(sid);
-    return { id: sid };
-  }
   const missing = () => res.code(404).send();
-  if (
-    !id ||
-    !db.prepare("SELECT 1 FROM ship WHERE id=? AND owner=?").get(id, owner)
-  )
-    return missing();
+  if (post && op === "directory") {
+    const kind = z.enum(["Buyers", "Products"]).parse(id);
+    const body = z
+      .object({
+        action: z.enum(["save", "remove", "import"]),
+        id: z.uuid().optional(),
+        values: z.unknown().optional(),
+        csv: z.string().max(500000).optional(),
+      })
+      .parse(req.body);
+    if (
+      body.id &&
+      !db
+        .prepare("SELECT 1 FROM directory WHERE owner=? AND kind=? AND id=?")
+        .get(owner, kind, body.id)
+    )
+      return missing();
+    if (body.action === "remove") {
+      if (!body.id) return missing();
+      db.prepare("DELETE FROM directory WHERE owner=? AND id=?").run(
+        owner,
+        body.id,
+      );
+      return {};
+    }
+    try {
+      const rows =
+        body.action === "import"
+          ? importRows(kind, body.csv || "")
+          : [validate(kind, body.values)];
+      atomic(() => {
+        for (const fields of rows) {
+          const identity = (
+            kind === "Buyers" ? fields.buyer : fields.sku
+          ).toLowerCase();
+          if (body.action === "save" && body.id)
+            db.prepare(
+              "UPDATE directory SET identity=?,fields=? WHERE owner=? AND id=?",
+            ).run(identity, JSON.stringify(fields), owner, body.id);
+          else
+            db.prepare("INSERT INTO directory VALUES(?,?,?,?,?)").run(
+              randomUUID(),
+              owner,
+              kind,
+              identity,
+              JSON.stringify(fields),
+            );
+        }
+      });
+      return { count: rows.length };
+    } catch {
+      return res.code(400).send({
+        message:
+          "Check columns, dates, contact details and duplicate buyer names or SKUs. No records saved.",
+      });
+    }
+  }
+  if (post && op === "create") {
+    const { ref, buyer, destination, ...metadata } = validate(
+      "Shipment",
+      req.body,
+    );
+    const sid = randomUUID(),
+      date = now();
+    return atomic(() => {
+      db.prepare(
+        "INSERT INTO ship(id,owner,ref,buyer,destination,created,metadata,updated) VALUES(?,?,?,?,?,?,?,?)",
+      ).run(
+        sid,
+        owner,
+        ref,
+        buyer,
+        destination,
+        date,
+        JSON.stringify(metadata),
+        date,
+      );
+      event(sid, "Shipment created");
+      analyze(sid);
+      return { id: sid };
+    });
+  }
+  if (!id) return missing();
+  const shipment = db
+    .prepare("SELECT * FROM ship WHERE id=? AND owner=?")
+    .get(id, owner);
+  if (!shipment) return missing();
+  if (post && op === "archive") {
+    if (
+      db
+        .prepare(
+          "SELECT 1 FROM doc WHERE ship=? AND state IN ('Queued','Reading')",
+        )
+        .get(id)
+    )
+      return res
+        .code(409)
+        .send({
+          message: "Wait for document processing to finish before archiving.",
+        });
+    const { archived } = z.object({ archived: z.boolean() }).parse(req.body);
+    return atomic(() => {
+      db.prepare("UPDATE ship SET archived=?,updated=? WHERE id=?").run(
+        Number(archived),
+        now(),
+        id,
+      );
+      event(id, archived ? "Shipment archived" : "Shipment restored");
+      return {};
+    });
+  }
+  if (post && shipment.archived)
+    return res
+      .code(409)
+      .send({ message: "Restore this shipment to make changes." });
+  if (post && op === "edit") {
+    const { ref, buyer, destination, ...metadata } = validate(
+      "Shipment",
+      req.body,
+    );
+    return atomic(() => {
+      db.prepare(
+        "UPDATE ship SET ref=?,buyer=?,destination=?,metadata=?,updated=? WHERE id=?",
+      ).run(ref, buyer, destination, JSON.stringify(metadata), now(), id);
+      event(id, "Shipment edited · " + ref);
+      analyze(id);
+      return { id };
+    });
+  }
   if (op === "detail")
     return {
       docs: docs(id),
@@ -228,6 +381,8 @@ api.all("/api/work/*", async (req, res) => {
       db.prepare("SELECT 1 FROM doc WHERE ship=? AND hash=?").get(id, hash)
     )
       return res.code(409).send({ message: "Empty or duplicate document." });
+    if (db.prepare("SELECT archived FROM ship WHERE id=?").get(id)?.archived)
+      return res.code(409).send();
     fs.writeFileSync(".data/" + did, bytes);
     db.prepare("INSERT INTO doc VALUES(?,?,?,?,?,'Queued','{}','{}',?)").run(
       did,

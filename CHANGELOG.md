@@ -1,3 +1,8 @@
 # Local preview
 - Added verified accounts, shipment review, private document revisions, extraction and downloadable reports.
 - Added fictional original and corrected fixtures and automated browser coverage.
+
+## Shipment management
+- Added editable metadata, processing status, archive and restore, metadata duplication, filtering, sorting, pagination and CSV export.
+- Added buyer and product directories with validated atomic CSV imports.
+- Preserved shipment header snapshots in historical reports, including existing local records.
