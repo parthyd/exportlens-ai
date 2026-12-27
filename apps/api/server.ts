@@ -1,3 +1,9 @@
+import {
+  actions,
+  carry,
+  isFinding,
+  RecordOfChecks,
+} from "../../packages/shared/findings";
 import { validate, importRows } from "./records";
 import Fastify from "fastify";
 import multipart from "@fastify/multipart";
@@ -142,7 +148,28 @@ function analyze(id: string) {
       `SELECT 1 FROM doc d JOIN ship s ON s.id=d.ship WHERE s.owner=(SELECT owner FROM ship WHERE id=?) AND d.ship!=? AND kind=1 AND d.rowid=(SELECT max(rowid) FROM doc WHERE ship=d.ship AND kind=1) AND json_extract(fields,'$.Invoice')=?`,
     )
     .get(id, id, current[1]?.fields.Invoice || null);
+  const prior = db
+    .prepare(
+      "SELECT result FROM report WHERE ship=? ORDER BY rowid DESC LIMIT 1",
+    )
+    .get(id);
   const result = {
+    ruleset: "1.1",
+    inputKey: createHash("sha256")
+      .update(
+        JSON.stringify(
+          current.map(
+            (d) =>
+              d && [
+                d.state,
+                Object.entries(d.fields)
+                  .filter(([, v]) => v)
+                  .sort(),
+              ],
+          ),
+        ),
+      )
+      .digest("hex"),
     ...review(
       current.map((d) => d?.fields),
       current.every((d) => d?.state === "Confirmed"),
@@ -157,7 +184,13 @@ function analyze(id: string) {
   db.prepare("INSERT INTO report VALUES(?,?,?,?)").run(
     randomUUID(),
     id,
-    JSON.stringify(result),
+    JSON.stringify({
+      ...result,
+      decisions: carry(
+        prior ? JSON.parse(String(prior.result)) : undefined,
+        result,
+      ),
+    }),
     now(),
   );
 }
@@ -246,12 +279,13 @@ api.all("/api/work/*", async (req, res) => {
         })),
       ships: db
         .prepare(
-          "SELECT *, (SELECT json_group_array(state) FROM doc WHERE rowid IN (SELECT MAX(rowid) FROM doc WHERE ship=ship.id GROUP BY kind)) AS stages, (SELECT result FROM report WHERE ship=ship.id ORDER BY rowid DESC LIMIT 1) AS latest FROM ship WHERE owner=? ORDER BY rowid DESC",
+          "SELECT *, (SELECT json_group_array(json_object('created',created,'filename',filename,'state',state)) FROM doc WHERE ship=ship.id) AS files, (SELECT json_group_array(state) FROM doc WHERE rowid IN (SELECT MAX(rowid) FROM doc WHERE ship=ship.id GROUP BY kind)) AS stages, (SELECT result FROM report WHERE ship=ship.id ORDER BY rowid DESC LIMIT 1) AS latest FROM ship WHERE owner=? ORDER BY rowid DESC",
         )
         .all(owner)
         .map((s) => ({
           ...s,
           metadata: JSON.parse(String(s.metadata)),
+          files: JSON.parse(String(s.files)),
           stages: JSON.parse(String(s.stages)),
           latest: s.latest && JSON.parse(String(s.latest)),
         })),
@@ -443,22 +477,74 @@ api.all("/api/work/*", async (req, res) => {
     event(id, "Review rerun");
     return {};
   }
-  if (post && op === "ack") {
-    const { note, rid } = z.object({ note: str, rid: str }).parse(req.body);
-    const row = db
-      .prepare("SELECT * FROM report WHERE ship=? ORDER BY rowid DESC LIMIT 1")
-      .get(id)!;
-    if (row.id !== rid) return missing();
-    const report = JSON.parse(String(row.result));
-    if (!report.checks.some((c: { id: string }) => c.id === arg))
-      return missing();
-    report.ack[arg] = note;
-    db.prepare("UPDATE report SET result=? WHERE id=?").run(
-      JSON.stringify(report),
-      rid,
-    );
-    event(id, arg + " acknowledged · " + note);
-    return {};
+  if (post && op === "decision") {
+    const parsed = z
+      .object({
+        status: z.enum(actions),
+        reviewer: z.string().trim().max(100),
+        note: z.string().trim().min(1).max(600),
+        rid: z.uuid(),
+        revision: z.number().int().min(0),
+      })
+      .safeParse(req.body);
+    if (!parsed.success)
+      return res
+        .code(400)
+        .send({ message: "Choose a valid review status and provide a note." });
+    const { status, reviewer, note, rid, revision } = parsed.data;
+    return atomic(() => {
+      const row = db
+        .prepare(
+          "SELECT id,result FROM report WHERE ship=? ORDER BY rowid DESC LIMIT 1",
+        )
+        .get(id);
+      if (!row || row.id !== rid)
+        return res
+          .code(409)
+          .send({
+            message: "A newer report is available. Reopen the shipment.",
+          });
+      const report: RecordOfChecks = JSON.parse(String(row.result));
+      const check = report.checks.find((c) => c.id === arg && isFinding(c));
+      if (!check) return missing();
+      if (status === "False positive" && check.status !== "Review")
+        return res
+          .code(400)
+          .send({
+            message:
+              "A measured mismatch requires a recheck or documented exception.",
+          });
+      if (!report.checks.some((c) => c.id === "R030" && c.status === "Pass"))
+        return res
+          .code(409)
+          .send({
+            message: "Confirm all documents before recording a decision.",
+          });
+      const history = ((report.decisions ??= {})[arg] ??= []);
+      if (history.length !== revision)
+        return res
+          .code(409)
+          .send({
+            message: "Another decision was saved. Reopen the shipment.",
+          });
+      history.push({
+        status,
+        reviewer,
+        note,
+        author: session.user.email,
+        created: now(),
+      });
+      db.prepare("UPDATE report SET result=? WHERE id=? AND ship=?").run(
+        JSON.stringify(report),
+        rid,
+        id,
+      );
+      event(
+        id,
+        arg + " · " + status + " · " + session.user.email + " · " + note,
+      );
+      return {};
+    });
   }
   const doc = docs(id).find((d) => d.id === arg);
   if (!doc) return missing();

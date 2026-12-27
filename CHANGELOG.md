@@ -16,3 +16,8 @@
 - Added a split document viewer, editable fields, draft saves and field-level revision history.
 - Added PDF phrase and spreadsheet cell highlighting, alternate labels and a fictional ruled-table invoice.
 - Validated optional AI suggestions against cited page text before displaying them.
+
+## Discrepancies and activity
+- Added cross-shipment filters, reviewer notes, exception handling, historical outcomes and source field navigation.
+- Included decisions in exports and kept deterministic deductions unchanged.
+- Added dashboard metrics and activity charts based on filtered workspace data.

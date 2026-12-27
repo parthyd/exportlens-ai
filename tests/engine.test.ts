@@ -135,3 +135,77 @@ test("a missing classification on one item cannot pass an HS comparison", () => 
     "Incomplete",
   );
 });
+import {
+  carry,
+  closedFindings,
+  activeFinding,
+  sourceKey,
+  Decision,
+} from "../packages/shared/findings";
+const record = {
+  ...review([order, invoice, packing], true),
+  inputKey: "a",
+  versions: ["one", "two", "three"],
+  ruleset: "1.1",
+  id: "r1",
+  created: "2026-01-01",
+};
+const decision: Decision = {
+  note: "Buyer approved",
+  author: "tester",
+  status: "Accepted exception",
+  reviewer: "Lee",
+  created: "2026-01-01",
+};
+const previous = { ...record, decisions: { R016: [decision] } };
+test("carry decisions only for the same evidence and versions", () => {
+  expect(carry(previous, record)).toEqual(previous.decisions);
+  expect(
+    carry(previous, { ...record, versions: ["x", "two", "three"] }),
+  ).toEqual({});
+  expect(carry(previous, { ...record, inputKey: "b" })).toEqual({});
+  expect(
+    carry(previous, {
+      ...record,
+      checks: record.checks.map((c) => ({ ...c, evidence: "new" })),
+    }),
+  ).toEqual({});
+  expect(
+    activeFinding(
+      previous,
+      record.checks.find((c) => c.id === "R016")!,
+    ),
+  ).toBe(false);
+});
+test("wait for a confirmed recheck and distinguish missing checks from corrections", () => {
+  const incomplete = { ...record, ...review([order, order, packing], false) };
+  expect(closedFindings([incomplete, previous])).toEqual([]);
+  const corrected = {
+    ...record,
+    id: "r2",
+    inputKey: "b",
+    ...review([order, order, { ...packing, Gross: "1400" }], true),
+  };
+  const closed = closedFindings([corrected, incomplete, previous]);
+  expect(closed.find((c) => c.check.id === "R016")?.status).toBe("Resolved");
+  expect(closed.find((c) => c.check.id === "R015")?.status).toBe("Superseded");
+});
+test("source navigation selects the correct numbered packing field", () => {
+  const c = review([two, two, { ...split, Quantity2: "7" }], true).checks.find(
+    (c) => c.id.startsWith("R015") && c.status === "Fail",
+  )!;
+  expect(sourceKey(c, 2)).toBe("Quantity2");
+});
+test("replacement SKU cannot resolve the prior product's price mismatch", () => {
+  const replacement = { ...order, SKU: "B2" };
+  const latest = {
+    ...record,
+    id: "different",
+    inputKey: "changed",
+    ...review([replacement, replacement, replacement], true),
+  };
+  expect(
+    closedFindings([latest, previous]).find((c) => c.check.id === "R016")
+      ?.status,
+  ).toBe("Superseded");
+});

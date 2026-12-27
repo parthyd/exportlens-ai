@@ -31,7 +31,7 @@ Use Chrome with the running server and run `pnpm browser` in another terminal to
 ## Review a shipment
 1. Use EXP-2026-001, Northstar Home Retail Ltd and United Kingdom. All sample names are fictional.
 2. Upload the matching files from fixtures/documents/original into the three slots. Open Review fields, check against Preview and confirm each version. Enter weights in kg and use ungrouped decimal numbers.
-3. Expect 33 completed checks, score 40 and four findings. Acknowledgment records a reason for that report and leaves deductions intact. A new run evaluates the current documents afresh.
+3. Expect 33 completed checks, score 40 and four findings. Choose a finding to assign a reviewer, record a note or accept a documented exception. All deductions remain visible.
 4. Replace just the invoice and packing list using fixtures/documents/corrected. The order did not change. Confirm both. Expect 100 and no findings for a fresh organization. Download PDF or CSV. Previous files remain linked under each slot.
 5. Regenerate the fictional sample PDFs with `.venv/bin/python fixtures/generate.py`.
 
@@ -100,3 +100,19 @@ Choose **Review fields** on a processed document. Select an input to check its o
 Older uploads keep their original metadata. To try the new cell and PDF highlights, use a new shipment. In the multi-product example you can substitute `fixtures/documents/multiple/Ruled invoice.pdf` for the pipe-delimited invoice. This fictional invoice uses alternate labels and a bordered item table. Regenerate it with `.venv/bin/python fixtures/ruled.py`.
 
 ![Side-by-side review of a fictional purchase order](docs/evidence.png)
+
+## Investigate discrepancies
+From Shipments, open **Discrepancies** to review the latest findings across active shipments. Filter by shipment, severity, status, category, document or reviewer. Select a row for evidence, the suggested correction, related document links and decision history. Pending checks remain separate in the shipment view.
+
+Confirm all three documents to save a decision. Choose Open or In review to add an internal note or assign a reviewer. Every update requires a reason. Accepted exceptions retain their underlying result and deduction. False positive is available for review suggestions only. To correct a measured mismatch, verify the source, replace the affected file or correct its extraction and confirm again.
+
+The latest decision carries over to an identical rerun when versions, field values, document states, ruleset and finding evidence still match. Changing any document or saving a draft starts a fresh review. Earlier notes remain in prior reports. Finding history shows Resolved when the corresponding check passes on a confirmed recheck. A changed or unmatchable finding is Superseded. Product checks conservatively require matching SKU sequences. These states are internal review decisions.
+
+![Decision history on a fictional shipment](docs/decision.png)
+
+## Dashboard metrics
+Dashboard filters apply to all matching shipments across pages. Full coverage means every emitted check completed, even if some failed. The average includes only full-coverage latest scores. Need review counts shipments with outstanding findings, extraction awaiting review, a failed extraction or incomplete checks with three files present. Open critical counts unresolved 30-point findings. Processed files counts all versions currently in Review or Confirmed state.
+
+The Activity selector switches between volume, score, document activity, destinations and outstanding finding categories. Monthly views show up to six populated UTC months. Review scores are grouped by shipment creation month, and processed files by upload month. The dashboard shows links to critical items when present, otherwise recent uploads.
+
+![Filtered shipment dashboard](docs/analytics.png)

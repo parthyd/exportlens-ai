@@ -1,4 +1,13 @@
 "use client";
+import { Analytics, Workspace, DecisionPanel, Findings } from "./findings";
+import {
+  RecordOfChecks,
+  activeFinding,
+  last,
+  disposition,
+  isFinding,
+  sourceKey,
+} from "../../../packages/shared/findings";
 import {
   itemCount,
   itemKeys,
@@ -25,7 +34,7 @@ import {
   Check,
   Fields,
 } from "../../../packages/compliance-engine/index";
-type Report = {
+export type Report = RecordOfChecks & {
   id: string;
   created: string;
   checks: Check[];
@@ -37,7 +46,8 @@ type Report = {
   versions: string[];
   snapshot?: Fields;
 };
-type Shipment = {
+export type Shipment = {
+  files: { created: string; filename: string; state: string }[];
   id: string;
   ref: string;
   buyer: string;
@@ -58,9 +68,11 @@ function stage(x: Shipment) {
   if (x.stages.includes("Review")) return "Extraction review";
   if (x.stages.length < 3) return "Documents pending";
   return x.latest.done !== x.latest.total ||
-    x.latest.checks.some((c) => c.status !== "Pass")
+    x.latest.checks.some((c) => activeFinding(x.latest, c))
     ? "Review required"
-    : "Review completed";
+    : x.latest.checks.some(isFinding)
+      ? "Reviewed with decisions"
+      : "Review completed";
 }
 type Doc = {
   id: string;
@@ -203,6 +215,9 @@ async function exportReview(s: Shipment, r: Report, csv = false) {
     c.evidence,
     String(c.points),
     r.ack[c.id] || "",
+    isFinding(c) ? disposition(r, c) : "",
+    last(r, c)?.reviewer || "",
+    last(r, c)?.note || "",
   ]);
   if (csv)
     return save(
@@ -210,7 +225,7 @@ async function exportReview(s: Shipment, r: Report, csv = false) {
       new Blob(
         [
           [
-            "Rule,Check,Status,Evidence,Deduction,Acknowledgment",
+            "Rule,Check,Status,Evidence,Deduction,Acknowledgment,Disposition,Reviewer,Note",
             ...rows.map((row) =>
               row
                 .map(
@@ -254,6 +269,16 @@ async function exportReview(s: Shipment, r: Report, csv = false) {
     line(c.id + "   " + c.title + "    " + c.status + "    -" + c.points, 12);
     line(c.evidence);
     if (c.status !== "Pass") line(c.action);
+    for (const entry of r.decisions?.[c.id] || []) {
+      line(
+        entry.created +
+          "  " +
+          entry.status +
+          "  " +
+          (entry.reviewer || "Unassigned"),
+      );
+      line(entry.author + "  " + entry.note);
+    }
     if (r.ack[c.id]) line("Acknowledged: " + r.ack[c.id]);
   }
   save(
@@ -294,6 +319,7 @@ function Preview({ path, name }: { path: string; name: string }) {
   );
 }
 function ReviewDesk({
+  initialField,
   docs,
   shipment,
   current,
@@ -303,6 +329,7 @@ function ReviewDesk({
   move,
   save,
 }: {
+  initialField: string;
   docs: Doc[];
   shipment: string;
   current: Doc;
@@ -317,6 +344,17 @@ function ReviewDesk({
     [dirty, edit] = useState(false),
     [notice, say] = useState(""),
     [error, warn] = useState("");
+  useEffect(() => {
+    if (!initialField) return;
+    const frame = requestAnimationFrame(() =>
+      document
+        .querySelector<HTMLInputElement>(
+          '.desk input[name="' + initialField + '"]',
+        )
+        ?.focus(),
+    );
+    return () => cancelAnimationFrame(frame);
+  }, [initialField]);
   const index = docs.findIndex((d) => d.id === current.id);
   const path = "/api/work/file/" + shipment + "/" + current.id;
   const source = current.source;
@@ -470,6 +508,8 @@ export default function Home() {
     [search, filter] = useState(""),
     [options, configure] = useState<Fields>({}),
     [number, jump] = useState(1),
+    [selected, pick] = useState(""),
+    [target, locate] = useState(""),
     [reviewId, reviewDoc] = useState(""),
     [preview, display] = useState<Doc>();
   const available = labels
@@ -514,7 +554,9 @@ export default function Home() {
       return () => clearTimeout(t);
     }
   }, [detail, state, id, pending]);
-  async function open(sid: string) {
+  async function open(sid: string, rule = "") {
+    pick(rule);
+    locate("");
     reviewDoc("");
     display(undefined);
     active.current = sid;
@@ -630,8 +672,10 @@ export default function Home() {
     );
   }
   const r = detail?.history[0];
-  const issues = (report: Report) =>
-    report.checks.filter((c) => c.status !== "Pass");
+  const chosen = r?.checks.find((c) => isFinding(c) && c.id === selected);
+  const inspect = (shipment: string, rule?: string) =>
+    run(() => open(shipment, rule));
+
   return (
     <>
       <header>
@@ -667,6 +711,12 @@ export default function Home() {
         {message && <p>{message}</p>}
         {state === undefined ? (
           "Loading workspace…"
+        ) : state && form === "Discrepancies" ? (
+          <Workspace
+            ships={state.ships.filter((x) => !x.archived)}
+            back={() => go("Welcome")}
+            inspect={inspect}
+          />
         ) : state && (form === "Buyers" || form === "Products") ? (
           <DirectoryView
             key={form}
@@ -802,6 +852,9 @@ export default function Home() {
                 <h2>Shipments</h2>
               </div>
               <div className="actions">
+                <button className="light" onClick={() => go("Discrepancies")}>
+                  Discrepancies
+                </button>
                 <button className="light" onClick={() => go("Buyers")}>
                   Buyers
                 </button>
@@ -814,33 +867,7 @@ export default function Home() {
                 </button>
               </div>
             </div>
-            <div className="grid">
-              {[
-                [
-                  options.scope === "Archived"
-                    ? "Archived shipments"
-                    : "Active shipments",
-                  ships.length,
-                ],
-                [
-                  "Incomplete",
-                  ships.filter((x) => x.latest.done < x.latest.total).length,
-                ],
-                [
-                  "With findings",
-                  ships.filter((x) =>
-                    x.latest.checks.some((c) =>
-                      ["Review", "Fail"].includes(c.status),
-                    ),
-                  ).length,
-                ],
-              ].map(([name, n]) => (
-                <article className="panel" key={name}>
-                  {name}
-                  <h2>{n}</h2>
-                </article>
-              ))}
-            </div>
+            <Analytics ships={visible} inspect={inspect} />
             <article className="panel">
               <input
                 placeholder="Search reference, buyer or destination"
@@ -1125,40 +1152,12 @@ export default function Home() {
               })}
             </div>
             <article className="panel">
-              <h3>Review findings ({issues(r).length})</h3>
-              {issues(r).map((c) => (
-                <section key={c.id} className="item">
-                  <small>
-                    {c.id} · {c.status} · −{c.points}
-                  </small>
-                  <h3>{c.title}</h3>
-                  <p>{c.evidence}</p>
-                  {c.action}
-                  {r.ack[c.id] ? (
-                    <p>Acknowledged · {r.ack[c.id]}</p>
-                  ) : (
-                    !s.archived &&
-                    c.status !== "Incomplete" && (
-                      <button
-                        className="plain"
-                        onClick={() => {
-                          const note = prompt("Reason for acknowledgment");
-                          if (note)
-                            void run(async () => {
-                              await api("work/ack/" + id + "/" + c.id, {
-                                rid: r.id,
-                                note,
-                              });
-                              await refresh();
-                            });
-                        }}
-                      >
-                        Acknowledge
-                      </button>
-                    )
-                  )}
-                </section>
-              ))}
+              <Findings
+                ship={s}
+                history={detail!.history}
+                inspect={(_, rule) => pick(rule)}
+                download={(h) => run(() => exportReview(s, h))}
+              />
               <details>
                 <summary>Passed checks</summary>
                 {r.checks
@@ -1190,16 +1189,45 @@ export default function Home() {
             </details>
           </>
         )}
+        {chosen && r && s && (
+          <DecisionPanel
+            key={r.id + chosen.id}
+            ship={s}
+            report={r}
+            check={chosen}
+            close={() => pick("")}
+            source={(n) => {
+              pick("");
+              locate(sourceKey(chosen, n));
+              reviewDoc(r.versions[n] || "");
+            }}
+            submit={async (payload) => {
+              await api("work/decision/" + id + "/" + chosen.id, {
+                ...payload,
+                rid: r.id,
+                revision: r.decisions?.[chosen.id]?.length || 0,
+              });
+              await refresh();
+            }}
+          />
+        )}
         {current && s && detail && (
           <ReviewDesk
             key={current.id}
+            initialField={target}
             docs={available}
             current={current}
             shipment={id}
             locked={!!s.archived}
             history={detail.revisions}
-            close={() => reviewDoc("")}
-            move={reviewDoc}
+            close={() => {
+              locate("");
+              reviewDoc("");
+            }}
+            move={(did) => {
+              locate("");
+              reviewDoc(did);
+            }}
             save={async (draft, fields) => {
               await api(
                 "work/" +

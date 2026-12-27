@@ -68,6 +68,14 @@ try {
   assert.equal(await page.locator("[name=sku]").inputValue(), "CBS-001");
   assert.equal(await page.locator("[name=currency]").inputValue(), "USD");
   await click("New shipment");
+  const state = async () =>
+    await (await page.request.get(base + "/api/work/state")).json();
+
+  const post = async (path: string, data: object) =>
+    page.request.post(base + "/api/work/" + path, {
+      headers: { origin: base },
+      data,
+    });
   for (const folder of ["original", "corrected"]) {
     for (let k = folder === "original" ? 0 : 1; k < 3; k++) {
       const card = page
@@ -98,21 +106,96 @@ try {
       await page.getByText(/40\/100 · Critical/).waitFor();
       await page.getByText(/Difference 500/).waitFor();
       await page.screenshot({ path: "docs/review.png", fullPage: true });
+      const shipment = (await state()).ships[0].id;
+      const detail = async () =>
+        (
+          await (
+            await page.request.get(base + "/api/work/detail/" + shipment)
+          ).json()
+        ).history[0];
+      const first = await detail();
+      const saveDecision = (changes: object) =>
+        post("decision/" + shipment + "/R022", {
+          rid: first.id,
+          reviewer: "Fictional reviewer",
+          note: "Test",
+          status: "In review",
+          revision: 0,
+          ...changes,
+        });
+      assert.equal((await saveDecision({ status: "Resolved" })).status(), 400);
+      assert.equal(
+        (
+          await saveDecision({ status: "Accepted exception", note: "  " })
+        ).status(),
+        400,
+      );
+      assert.equal(
+        (await saveDecision({ status: "False positive" })).status(),
+        400,
+      );
+      await click("Shipments");
+      await page.getByLabel("Activity chart").selectOption("Findings");
+      assert.equal(
+        await page
+          .locator(".kpis b")
+          .allTextContents()
+          .then((x) => x.join("/")),
+        "1/1/1/3/40/100/1",
+      );
+      await page.screenshot({ path: "docs/analytics.png", fullPage: true });
+      await click("Discrepancies");
+      await page.getByLabel("Severity").selectOption("Critical");
+      assert.equal(await page.locator(".issueRow").count(), 1);
+      await page.locator(".issueRow").click();
+      const panel = page.getByRole("dialog", { name: "Finding details" });
+      await panel.getByLabel("Status").selectOption("In review");
+      await panel.getByLabel("Reviewer").fill("Fictional reviewer");
+      await panel.locator("textarea").fill("Reweigh the packed shipment.");
+      await click("Save decision");
+      await panel.waitFor({ state: "hidden" });
+      assert.equal((await saveDecision({})).status(), 409);
+      await page
+        .locator(".issueRow")
+        .filter({ hasText: "Gross versus net" })
+        .click();
+      await panel.getByText("Reweigh the packed shipment.").waitFor();
+      await page.screenshot({ path: "docs/decision.png" });
+      await page.setViewportSize({ width: 390, height: 844 });
+      assert.ok(await panel.evaluate((el) => el.scrollWidth <= el.clientWidth));
+      await page.setViewportSize({ width: 1280, height: 850 });
+      await panel.getByRole("button", { name: "Packing list" }).click();
+      await desk.locator("[name=Gross]:focus").waitFor();
+      await click("Close");
+      await page
+        .locator(".issueRow")
+        .filter({ hasText: "Price comparison" })
+        .click();
+      await panel.getByLabel("Status").selectOption("Accepted exception");
+      await panel
+        .locator("textarea")
+        .fill("Fictional buyer approved a revised price.");
+      await click("Save decision");
+      await panel.waitFor({ state: "hidden" });
+      const rerun = page.waitForResponse((r) =>
+        r.url().includes("/work/detail/"),
+      );
+      await click("Run review");
+      await rerun;
+      const latest = await detail();
+      assert.equal(latest.decisions.R016[0].status, "Accepted exception");
+      assert.equal(latest.score, 40);
+      assert.equal((await saveDecision({ revision: 1 })).status(), 409);
       const download = page.waitForEvent("download");
       await click("PDF report");
       assert.ok(fs.statSync(await (await download).path()).size > 1000);
     } else await page.getByText(/100\/100 · Low/).waitFor();
   }
+  await page.getByText(/Finding history/).click();
+  await page.getByText("Resolved · Gross versus net").waitFor();
   const sid = (await (await page.request.get(base + "/api/work/state")).json())
     .ships[0].id;
-  const state = async () =>
-    await (await page.request.get(base + "/api/work/state")).json();
   const entry = (await state()).entries[0].id;
-  const post = async (path: string, data: object) =>
-    page.request.post(base + "/api/work/" + path, {
-      headers: { origin: base },
-      data,
-    });
   assert.equal(
     (
       await post("directory/Products", {
@@ -176,6 +259,7 @@ try {
     404,
   );
   assert.equal((await state()).entries.length, 0);
+  assert.equal((await post("decision/" + sid + "/R022", {})).status(), 404);
   assert.equal(
     (await post("directory/Buyers", { action: "remove", id: entry })).status(),
     404,

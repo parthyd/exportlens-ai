@@ -1,4 +1,4 @@
-import { compareItems, itemCount, number, norm, unit } from "./items";
+import { fieldKey, compareItems, itemCount, number, norm, unit } from "./items";
 export type Fields = Record<string, string>;
 export const labels = ["Purchase order", "Commercial invoice", "Packing list"];
 export const common =
@@ -296,5 +296,12 @@ export function review(
               : score >= 50
                 ? "Significant review required"
                 : "High detected risk";
-  return { score, band, done, total: checks.length, checks };
+  const products = data.map((doc) =>
+    doc
+      ? Array.from({ length: itemCount(doc) }, (_, j) =>
+          norm(doc[fieldKey("SKU", j)]),
+        )
+      : [],
+  );
+  return { score, band, done, total: checks.length, checks, products };
 }
