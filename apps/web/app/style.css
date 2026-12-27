@@ -841,3 +841,218 @@ button:disabled {
     padding: 15px;
   }
 }
+.bell {
+  position: relative;
+  padding: 9px 11px;
+}
+.bell b {
+  font-size: 11px;
+  color: white;
+  background: #1d4ed8;
+  padding: 1px 6px;
+  border-radius: 20px;
+}
+.inbox label,
+.external {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  text-transform: none;
+  margin: 12px 0;
+  font-weight: 500;
+}
+.inbox input,
+.external input {
+  width: 17px;
+  height: 17px;
+  flex-shrink: 0;
+  margin: 0;
+  accent-color: #2563eb;
+}
+.inbox details {
+  margin-bottom: 15px;
+  background: #f8fafc;
+  border-radius: 10px;
+  padding: 14px;
+}
+.inbox summary {
+  margin: 0;
+}
+.inbox a {
+  display: inline;
+}
+.notice {
+  padding: 14px 16px;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  margin: 12px 0;
+}
+.notice.fresh {
+  background: #eff6ff;
+  border-color: #bfdbfe;
+}
+.notice span {
+  font-size: 12px;
+  color: #475569;
+}
+.notice p,
+.notice h3 {
+  margin: 6px 0;
+}
+.conversation {
+  display: grid;
+  grid-template-columns: 290px minmax(0, 1fr);
+  gap: 16px;
+}
+.conversation aside {
+  align-self: start;
+  padding: 18px;
+}
+.conversation aside p {
+  font-size: 13px;
+}
+.prompt {
+  background: white;
+  color: #234368;
+  text-align: left;
+  font-weight: 500;
+  padding: 12px 0;
+  border-top: 1px solid #e2e8f0;
+  border-radius: 0;
+  width: 100%;
+  justify-content: space-between;
+}
+.prompt svg {
+  flex-shrink: 0;
+}
+.thread {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  height: clamp(510px, 72vh, 850px);
+  overflow: hidden;
+}
+.turns {
+  overflow: auto;
+  padding: 20px 22px;
+  flex: 1;
+  overscroll-behavior: contain;
+}
+.turns article {
+  padding-bottom: 18px;
+}
+.question {
+  width: fit-content;
+  max-width: 90%;
+  background: #1d4ed8;
+  color: white;
+  margin: 0 0 16px auto;
+  padding: 9px 16px;
+  border-radius: 14px 14px 3px 14px;
+}
+.turns small {
+  letter-spacing: 0.35px;
+}
+.turns .past {
+  color: #9a3412;
+}
+.turns p {
+  color: #233855;
+  line-height: 1.55;
+}
+.turns .proof {
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+  border-radius: 9px;
+  padding: 12px 14px;
+  margin: 10px 0;
+}
+.proof p {
+  margin: 4px 0;
+}
+.proof blockquote {
+  margin: 8px 0;
+  border-left: 3px solid #93b5ef;
+  padding-left: 10px;
+  color: #475569;
+}
+.turns .plain {
+  font-size: 13px;
+  margin-right: 10px;
+  white-space: normal;
+  text-align: left;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+.turns .plain[aria-pressed="true"] {
+  color: #0f766e;
+  background: #ccfbf1;
+  padding: 6px;
+  border-radius: 6px;
+}
+.intro {
+  text-align: center;
+  max-width: 390px;
+  margin: 12% auto;
+}
+.intro svg {
+  width: 44px;
+  height: 44px;
+  color: #2563eb;
+}
+.thread form {
+  border-top: 1px solid #e2e8f0;
+  padding: 14px 20px;
+}
+.thread label {
+  font-size: 13px;
+}
+.thread select {
+  width: auto;
+  margin: 0 12px;
+  padding: 6px;
+  max-width: 76%;
+}
+.compose {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+}
+.compose input {
+  margin: 0;
+  min-width: 0;
+}
+@media (max-width: 800px) {
+  .conversation {
+    display: flex;
+    flex-direction: column-reverse;
+    gap: 0;
+  }
+  .conversation aside {
+    width: 100%;
+  }
+  .turns,
+  .thread form {
+    padding: 12px;
+  }
+  .thread {
+    height: 68dvh;
+    min-height: 400px;
+  }
+  .bell {
+    margin-left: auto;
+  }
+  nav {
+    gap: 5px;
+  }
+  .copilot h2 {
+    font-size: 21px;
+  }
+}
+.compose button {
+  flex: none;
+  white-space: nowrap;
+}
+.compose input {
+  flex: 1;
+}

@@ -1,4 +1,7 @@
 "use client";
+import { Copilot, Inbox, BellButton } from "./assist";
+import type { Turn } from "../../../packages/shared/copilot";
+import type { Notice, Preferences } from "../../../packages/shared/alerts";
 import { Trade, SavedTrade } from "./trade";
 import type { Classification } from "../../../packages/shared/trade";
 import { Analytics, Workspace, DecisionPanel, Findings } from "./findings";
@@ -167,6 +170,7 @@ type Revision = {
   changes: { field: string; previous: string; value: string }[];
 };
 type Detail = {
+  messages: Turn[];
   library: Classification[];
   trade: SavedTrade[];
   revisions: Revision[];
@@ -175,6 +179,10 @@ type Detail = {
   events: { message: string; created: string }[];
 };
 type State = {
+  alerts: Notice[];
+  preferences: Preferences;
+  configured: boolean;
+  usage: { questions: number; tokens: number };
   aiEnabled: boolean;
   org?: Fields;
   user: string;
@@ -503,6 +511,7 @@ function ReviewDesk({
   );
 }
 export default function Home() {
+  const [inbox, toggleInbox] = useState(false);
   const [state, set] = useState<State | null>(),
     [detail, show] = useState<Detail>(),
     [id, select] = useState(""),
@@ -569,6 +578,17 @@ export default function Home() {
     go("Welcome");
     await refresh(sid);
   }
+  async function update(path: string, body: object) {
+    if (path) await api("work/" + path, body);
+    await refresh();
+  }
+  useEffect(() => {
+    if (!inbox) return;
+    const interval = setInterval(() => {
+      void run(() => refresh());
+    }, 5000);
+    return () => clearInterval(interval);
+  }, [inbox, id]);
   const form = !state ? mode : !state.org ? "Create organization" : mode;
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -691,6 +711,12 @@ export default function Home() {
           {state ? (
             <>
               <span>{state.org?.name || state.user}</span>
+              {state.org && state.alerts && (
+                <BellButton
+                  alerts={state.alerts}
+                  show={() => toggleInbox(true)}
+                />
+              )}
               <button
                 className="light"
                 onClick={() =>
@@ -715,6 +741,26 @@ export default function Home() {
         {message && <p>{message}</p>}
         {state === undefined ? (
           "Loading workspace…"
+        ) : state && s && detail && r && form === "Copilot" ? (
+          <Copilot
+            key={id}
+            id={id}
+            reference={s.ref}
+            configured={state.configured}
+            usage={state.usage}
+            decisions={Object.values(r.decisions || {}).reduce(
+              (n, list) => n + list.length,
+              0,
+            )}
+            report={r.id}
+            messages={detail.messages}
+            close={() => go("Welcome")}
+            update={update}
+            source={(c) => {
+              locate(c.key);
+              reviewDoc(c.id);
+            }}
+          />
         ) : state && s && detail && form === "Trade" ? (
           <Trade
             ship={s}
@@ -1020,6 +1066,9 @@ export default function Home() {
                 </p>
               </div>
               <div className="actions">
+                <button className="light" onClick={() => go("Copilot")}>
+                  Copilot
+                </button>
                 <button className="light" onClick={() => go("Trade")}>
                   Trade intelligence
                 </button>
@@ -1210,6 +1259,16 @@ export default function Home() {
               ))}
             </details>
           </>
+        )}
+        {inbox && state?.org && (
+          <Inbox
+            alerts={state.alerts}
+            preferences={state.preferences}
+            configured={state.configured}
+            close={() => toggleInbox(false)}
+            visit={(sid) => run(() => open(sid))}
+            update={update}
+          />
         )}
         {chosen && r && s && (
           <DecisionPanel

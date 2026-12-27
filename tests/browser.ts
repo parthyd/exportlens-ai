@@ -44,6 +44,18 @@ try {
   );
   await page.setViewportSize({ width: 1280, height: 850 });
   const demo = await account();
+  const localMail = fs.existsSync(".tools/mailpit");
+  const alerts = page.getByRole("dialog", { name: "Notifications" });
+  const bell = page.getByRole("button", { name: /^Notifications,/ });
+  await bell.click();
+  await alerts.getByText("Notification and privacy settings").click();
+  if (localMail) await alerts.getByLabel("Local email copies").check();
+  await click("Save preferences");
+  await alerts.getByText("Preferences saved.").waitFor();
+  await click("Close notifications");
+  let messageId = "",
+    noticeId = "";
+
   await click("Buyers");
   await click("New buyer");
   await field("buyer", "Northstar Home Retail Ltd");
@@ -199,6 +211,87 @@ try {
           ).json()
         ).history[0];
       const first = await detail();
+      assert.equal(
+        (await state()).alerts.filter(
+          (n: { category: string }) => n.category === "Critical finding",
+        ).length,
+        1,
+      );
+      await bell.click();
+      await alerts
+        .getByRole("heading", { name: "Critical finding", exact: true })
+        .waitFor();
+      await page.screenshot({ path: "docs/inbox.png" });
+      await click("Mark all read");
+      await alerts.getByText("Mark all read").evaluate((el) => el.blur());
+      await click("Close notifications");
+      await page
+        .getByRole("button", { name: "Notifications, 0 unread" })
+        .waitFor();
+      noticeId = (await state()).alerts[0].id;
+      await click("Copilot");
+      await click("Why is the shipment score low?");
+      await page.getByText(/deductions total 60/).waitFor();
+      const helpful = page.getByRole("button", {
+        name: "Helpful",
+        exact: true,
+      });
+      await helpful.click();
+      await page.locator('[aria-label="Helpful"][aria-pressed=true]').waitFor();
+      await page.locator(".turns").evaluate((el) => (el.scrollTop = 0));
+      await page.screenshot({ path: "docs/copilot.png" });
+      await page
+        .getByRole("button", { name: /Packing list.pdf page 1/ })
+        .first()
+        .click();
+      await desk.locator("[name=Gross]:focus").waitFor();
+      await click("Close");
+      await page
+        .getByLabel("Ask a question")
+        .fill("Which verified requirements apply to this shipment?");
+      await click("Ask");
+      await page.getByText(/No verified shipment-specific/).waitFor();
+      await page
+        .getByRole("button", { name: "Helpful", exact: true })
+        .nth(1)
+        .waitFor();
+      await page
+        .getByLabel("Ask a question")
+        .fill("What is the invoice number?");
+      await click("Ask");
+      await page
+        .locator("blockquote")
+        .filter({ hasText: /^INV-001$/ })
+        .waitFor();
+      await page.setViewportSize({ width: 390, height: 844 });
+      assert.equal(
+        await page.evaluate(() => document.documentElement.scrollWidth),
+        390,
+      );
+      await page.setViewportSize({ width: 1280, height: 850 });
+      await click("EXP-2026-001");
+      await click("Copilot");
+      await page.getByText(/deductions total 60/).waitFor();
+      const chats = (
+        await (
+          await page.request.get(base + "/api/work/detail/" + shipment)
+        ).json()
+      ).messages;
+      assert.equal(chats.length, 3);
+      assert.equal(chats[0].rating, 1);
+      messageId = chats[0].id;
+      await click("EXP-2026-001");
+      if (localMail) {
+        const mail = await (
+          await page.request.get("http://127.0.0.1:8025/api/v1/messages")
+        ).json();
+        assert.ok(
+          mail.messages.some((m: { To: { Address: string }[] }) =>
+            m.To.some((to) => to.Address === demo),
+          ),
+        );
+      }
+
       const saveDecision = (changes: object) =>
         post("decision/" + shipment + "/R022", {
           rid: first.id,
@@ -339,6 +432,17 @@ try {
   assert.equal((await state()).ships[1].metadata.sku, "CBS-001");
   await click("Sign out");
   await account();
+  assert.equal((await state()).usage.questions, 0);
+  assert.equal((await state()).alerts.length, 0);
+  assert.equal(
+    (await post("ask/" + sid, { question: "Why?", scope: -1 })).status(),
+    404,
+  );
+  assert.equal(
+    (await post("rate/" + sid + "/" + messageId, { rating: 1 })).status(),
+    404,
+  );
+  assert.equal((await post("seen/" + noticeId, {})).status(), 404);
   assert.equal(
     (await page.request.get(base + "/api/work/detail/" + sid)).status(),
     404,

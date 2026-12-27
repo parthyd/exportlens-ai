@@ -25,3 +25,8 @@
 ## Trade intelligence
 - Added selected HS 2022 textile references, explicit product confirmation, destination research links and workspace-scoped JSON import.
 - Added saved manual percentage duty estimates with separately confirmed customs values, effective dates and calculation assumptions.
+
+## Copilot and notifications
+- Added local shipment questions, streamed evidence, direct field lookups, history, feedback and usage counts.
+- Added in-app notifications and optional local Mailpit delivery with retries.
+- Required separate workspace consent for external document extraction and per-question consent for AI topic selection.

@@ -40,7 +40,7 @@ Use Chrome with the running server and run `pnpm browser` in another terminal to
 - apps/api uses Better Auth, Zod and Node SQLite. One verified owner per organization. Private files use random identifiers under .data. A single polling worker processes queued rows and resets interrupted reads at startup.
 - apps/document-service runs FastAPI on loopback port 8010. Native PDF text, optional Tesseract, CSV and XLSX feed the label and line-item parser. Supported labels are defined in service.py. Use one Label: value per line or one label and value per spreadsheet row.
 - packages/compliance-engine contains decimal comparisons and internal scoring. Tests and docs cover the implemented subset. SPEC.md is the full brief. See TASKS.md for gaps.
-- External AI defaults off. To opt in, export the variables from .env.example in the server shell with AI_PROVIDER=openai, ENABLE_EXTERNAL_AI=true, a key and a structured-output model. Restart. This sends up to 12,000 text characters from unmatched documents to OpenAI. The page and value validation has offline tests. The live provider has not been tested. No budget enforcement. Keep off for confidential data.
+- External AI defaults off. To opt in, export the variables from .env.example in the server shell with AI_PROVIDER=openai, ENABLE_EXTERNAL_AI=true, a key and a structured-output model. Restart, then opt into document processing under Notification and privacy settings. This allows up to 12,000 text characters from unmatched documents to be sent to OpenAI. Question routing is a separate, per-question choice. The page and value validation has offline tests. The live provider has not been tested. No budget enforcement. Keep off for confidential data.
 
 ## Troubleshooting
 Node SQLite requires a modern runtime. Check node -v if authentication startup fails. Keep ports 3000, 4000 and 8010 available. Check http://127.0.0.1:8010/docs for extraction service health. If extraction fails, edit fields manually. For English OCR run `sh scripts/setup-ocr.sh` from the project root and restart the services. The script installs an optional Python Tesseract binding and checks the English model checksum. A system tesseract executable on PATH can also serve as a fallback. Use one server instance per data directory. Never publish the development server or .data.
@@ -121,3 +121,19 @@ The Activity selector switches between volume, score, document activity, destina
 Open a shipment and choose **Trade intelligence** for classification research, US, UK and EU destination references, authorized JSON imports and the manual duty calculator. No API keys are needed. See [coverage, official sources and worked examples](docs/product/trade-intelligence.md).
 
 ![Manual estimate using fictional figures](docs/duty.png)
+
+## Shipment copilot
+
+Open a shipment and select **Copilot**. Try “Why is the shipment score low?”, “What is the invoice number?” or “Compare the invoice with the packing list.” Use the scope dropdown to narrow document questions. Score and missing-document questions apply to the shipment. Follow the filename links to compare the cited PDF page or spreadsheet row against the original. An older answer is a snapshot and may no longer match current findings.
+
+![Shipment copilot with fictional document evidence](docs/copilot.png)
+
+The local assistant matches supported question patterns and retrieves saved fields, report checks and review decisions. Answers stream as structured sections. No model is required. A configured OpenAI provider can optionally classify the next question. This sends the question text, including anything you paste, without the shipment files or prior conversation. The server selects the answer from local data. Live AI routing has not been tested. Do not send confidential material.
+
+## Notification center
+
+Use the bell to see document results, critical findings, completed analyses and reviewer assignments. Choose **Notification and privacy settings** to change future alerts. The inbox starts with new activity. Authentication links continue to use the private file at `.data/mail.txt`.
+
+![Local notification center](docs/inbox.png)
+
+Email copies are off by default. On Apple Silicon macOS, run `sh scripts/setup-mailpit.sh` once before starting the app. This installs the checksum-checked Mailpit binary inside the ignored .tools directory. The development command starts Mailpit if installed there. On other platforms run a local Mailpit instance bound to 127.0.0.1 on SMTP port 1025 and HTTP port 8025. Only enable email copies when that SMTP port is a local capture service with forwarding disabled. View test mail at http://127.0.0.1:8025. Nothing is sent to an external mailbox in this setup. Delivery is retried up to three times after the first failure. Local mail is shared across test accounts on this computer. Keep it private.

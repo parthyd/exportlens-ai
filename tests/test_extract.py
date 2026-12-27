@@ -78,3 +78,19 @@ def test_ai_suggestions_require_source_evidence():
             grounded(Suggested(values=[{**price,**change}]),pages)
     with pytest.raises(ValueError):
         grounded(Suggested(values=[price,price]),pages)
+
+def test_ai_opt_in_is_required(monkeypatch):
+    import service
+    for key,value in dict(ENABLE_EXTERNAL_AI='true',AI_PROVIDER='openai',OPENAI_API_KEY='fictional',OPENAI_MODEL='test').items():
+        monkeypatch.setenv(key,value)
+    monkeypatch.setattr(service,'read',lambda *_:[('Unknown label: sample',False)])
+    monkeypatch.setattr(service,'ai_suggestions',lambda pages:({'Buyer':'sample'},{'Buyer':1},10))
+    assert service.extract(UploadFile(BytesIO(b''),filename='scan.png'))['values']=={}
+    assert service.extract(UploadFile(BytesIO(b''),filename='scan.png'),external=True)['tokens']==10
+
+def test_ai_route_disabled(monkeypatch):
+    import service
+    monkeypatch.delenv('ENABLE_EXTERNAL_AI',raising=False)
+    with pytest.raises(HTTPException) as err:
+        service.route_question(service.Question(question='What is the score?'))
+    assert err.value.status_code==503

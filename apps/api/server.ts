@@ -1,3 +1,7 @@
+import { inbox } from "./inbox";
+import { categories } from "../../packages/shared/alerts";
+import { answer, intent, topics, Context } from "../../packages/shared/copilot";
+import { Readable } from "node:stream";
 import { isDeepStrictEqual } from "node:util";
 import {
   canConfirm,
@@ -124,7 +128,7 @@ await api.register(multipart, {
   limits: { fileSize: 8 * 1024 * 1024, files: 1 },
 });
 api.setErrorHandler((err: Error, req, res) => {
-  console.error(err.message);
+  console.error("Request rejected", err.name);
   res
     .code(400)
     .send({ message: "Check input, file size and duplicate references." });
@@ -161,6 +165,21 @@ const docs = (id: string) =>
       fields: JSON.parse(String(d.fields)),
       source: JSON.parse(String(d.source)),
     }));
+const { notify, preferences } = inbox(db);
+const configured = Boolean(
+  process.env.ENABLE_EXTERNAL_AI === "true" &&
+  process.env.AI_PROVIDER === "openai" &&
+  process.env.OPENAI_API_KEY &&
+  process.env.OPENAI_MODEL,
+);
+function messages(owner: string, ship: string) {
+  return db
+    .prepare(
+      "SELECT * FROM (SELECT rowid AS seq,* FROM question WHERE ship=? AND owner=? ORDER BY rowid DESC LIMIT 50) ORDER BY seq",
+    )
+    .all(ship, owner)
+    .map(({ answer, ...row }) => ({ ...row, ...JSON.parse(String(answer)) }));
+}
 function analyze(id: string) {
   const all = docs(id),
     current = [0, 1, 2].map((k) => all.find((d) => d.kind === k));
@@ -214,6 +233,43 @@ function analyze(id: string) {
     }),
     now(),
   );
+  const confirmed = current.every((d) => d?.state === "Confirmed");
+  if (confirmed) {
+    const before: Context | undefined = prior
+      ? JSON.parse(String(prior.result))
+      : undefined;
+    const critical = result.checks.filter((c) => c.points === 30);
+    if (
+      critical.some(
+        (c) =>
+          !before?.checks.some(
+            (p) =>
+              p.id === c.id && p.evidence === c.evidence && p.points === 30,
+          ),
+      ) ||
+      (critical.length &&
+        !before?.checks.some((c) => c.id === "R030" && c.status === "Pass"))
+    ) {
+      notify(
+        id,
+        "Critical finding",
+        critical.map((c) => c.title).join(", ") +
+          ". Review the source documents.",
+      );
+    }
+    notify(
+      id,
+      "Analysis completed",
+      result.score +
+        "/100 · " +
+        result.band +
+        " · " +
+        result.done +
+        "/" +
+        result.total +
+        " checks completed.",
+    );
+  }
 }
 let busy = false;
 setInterval(async () => {
@@ -231,11 +287,19 @@ setInterval(async () => {
       new Blob([new Uint8Array(fs.readFileSync(".data/" + d.id))]),
       String(d.filename),
     );
-    const response = await fetch("http://127.0.0.1:8010/extract", {
-      method: "POST",
-      body: form,
-      signal: AbortSignal.timeout(60000),
-    });
+    const owner = db
+      .prepare("SELECT owner FROM ship WHERE id=?")
+      .get(d.ship)?.owner;
+    const external =
+      configured && owner && preferences(String(owner)).extraction;
+    const response = await fetch(
+      "http://127.0.0.1:8010/extract" + (external ? "?external=true" : ""),
+      {
+        method: "POST",
+        body: form,
+        signal: AbortSignal.timeout(60000),
+      },
+    );
     if (!response.ok) throw Error();
     const source = z
       .object({
@@ -263,6 +327,22 @@ setInterval(async () => {
   } finally {
     busy = false;
     analyze(String(d.ship));
+    const latest = db
+      .prepare(
+        "SELECT id,state FROM doc WHERE ship=? AND kind=? ORDER BY rowid DESC LIMIT 1",
+      )
+      .get(d.ship, d.kind);
+    if (latest?.id === d.id) {
+      const failed = latest.state === "Manual";
+      notify(
+        String(d.ship),
+        failed ? "Processing failed" : "Document ready",
+        String(d.filename) +
+          (failed
+            ? " · Enter missing fields manually or replace the file."
+            : " · Review and confirm the extracted fields."),
+      );
+    }
   }
 }, 450);
 const str = z.string().trim().min(1).max(180);
@@ -282,12 +362,19 @@ api.all("/api/work/*", async (req, res) => {
     return {
       org,
       user: session.user.email,
-      aiEnabled: Boolean(
-        process.env.ENABLE_EXTERNAL_AI === "true" &&
-        process.env.AI_PROVIDER === "openai" &&
-        process.env.OPENAI_API_KEY &&
-        process.env.OPENAI_MODEL,
-      ),
+      aiEnabled: configured && preferences(owner).extraction,
+      configured,
+      preferences: preferences(owner),
+      alerts: db
+        .prepare(
+          "SELECT n.id,n.ship,s.ref,n.category,n.message,n.created,n.seen,n.delivery FROM notice n JOIN ship s ON n.ship=s.id AND s.owner=n.owner WHERE n.owner=? ORDER BY n.rowid DESC",
+        )
+        .all(owner),
+      usage: db
+        .prepare(
+          "SELECT count(*) AS questions,coalesce(sum(tokens),0) AS tokens FROM question WHERE owner=?",
+        )
+        .get(owner),
       entries: db
         .prepare(
           "SELECT id,kind,fields FROM directory WHERE owner=? ORDER BY identity",
@@ -318,6 +405,32 @@ api.all("/api/work/*", async (req, res) => {
   }
   if (!org) return res.code(403).send();
   const missing = () => res.code(404).send();
+  if (post && op === "seen") {
+    if (id === "all")
+      db.prepare("UPDATE notice SET seen=1 WHERE owner=?").run(owner);
+    else if (
+      !db
+        .prepare("UPDATE notice SET seen=1 WHERE id=? AND owner=?")
+        .run(id, owner).changes
+    )
+      return missing();
+    return {};
+  }
+  if (post && op === "preferences") {
+    const settings = z
+      .object({
+        enabled: z.array(z.enum(categories)).max(categories.length),
+        email: z.boolean(),
+        extraction: z.boolean(),
+      })
+      .parse(req.body);
+    if (settings.extraction && !configured)
+      return res.code(400).send({ message: "AI provider unavailable." });
+    db.prepare(
+      "INSERT INTO preferences VALUES(?,?) ON CONFLICT(owner) DO UPDATE SET settings=excluded.settings",
+    ).run(owner, JSON.stringify(settings));
+    return {};
+  }
   if (post && op === "library") {
     const parsed = z
       .object({ authorized: z.literal(true), records: importSchema })
@@ -419,6 +532,111 @@ api.all("/api/work/*", async (req, res) => {
     .prepare("SELECT * FROM ship WHERE id=? AND owner=?")
     .get(id, owner);
   if (!shipment) return missing();
+  if (post && op === "rate") {
+    const { rating } = z
+      .object({ rating: z.union([z.literal(-1), z.literal(1), z.literal(0)]) })
+      .parse(req.body);
+    if (
+      !db
+        .prepare(
+          "UPDATE question SET rating=? WHERE id=? AND ship=? AND owner=?",
+        )
+        .run(rating, arg, id, owner).changes
+    )
+      return missing();
+    return {};
+  }
+  if (post && op === "ask") {
+    const input = z
+      .object({
+        question: z.string().trim().min(1).max(600),
+        scope: z.number().int().min(-1).max(2),
+        external: z.boolean().default(false),
+      })
+      .parse(req.body);
+    let mode = "Local",
+      tokens = 0;
+    const previous = db
+      .prepare(
+        "SELECT json_extract(answer,'$.topic') AS topic FROM question WHERE owner=? AND ship=? ORDER BY rowid DESC LIMIT 1",
+      )
+      .get(owner, id);
+    let topic = intent(
+      input.question,
+      z.enum(topics).optional().parse(previous?.topic),
+    );
+    if (input.external) {
+      if (!configured)
+        return res.code(400).send({ message: "AI provider unavailable." });
+      try {
+        const response = await fetch("http://127.0.0.1:8010/topic", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ question: input.question }),
+          signal: AbortSignal.timeout(18000),
+        });
+        if (!response.ok) throw Error();
+        const result = z
+          .object({
+            topic: z.enum(topics),
+            tokens: z.number().int().nonnegative(),
+          })
+          .parse(await response.json());
+        if (topic === "other") topic = result.topic;
+        mode = "AI-assisted routing";
+        tokens = result.tokens;
+      } catch {
+        mode = "Local · AI unavailable";
+      }
+    }
+    const latest = db
+      .prepare("SELECT * FROM report WHERE ship=? ORDER BY rowid DESC LIMIT 1")
+      .get(id);
+    if (!latest) return missing();
+    const context: Context = JSON.parse(String(latest.result));
+    const reply = {
+      ...answer(input.question, topic, input.scope, context, docs(id)),
+      decisions: Object.values(context.decisions || {}).reduce(
+        (n, list) => n + list.length,
+        0,
+      ),
+    };
+    const key = randomUUID(),
+      created = now();
+    db.prepare(
+      "INSERT INTO question(id,ship,owner,report,question,scope,answer,created,mode,tokens) VALUES(?,?,?,?,?,?,?,?,?,?)",
+    ).run(
+      key,
+      id,
+      owner,
+      latest.id,
+      input.question,
+      input.scope,
+      JSON.stringify(reply),
+      created,
+      mode,
+      tokens,
+    );
+    const { parts, ...meta } = reply;
+    async function* stream() {
+      yield (
+        JSON.stringify({
+          start: {
+            ...meta,
+            id: key,
+            created,
+            report: latest!.id,
+            scope: input.scope,
+            mode,
+            question: input.question,
+            rating: 0,
+          },
+        }) + "\n"
+      );
+      for (const part of parts) yield JSON.stringify({ part }) + "\n";
+    }
+    return res.type("application/x-ndjson").send(Readable.from(stream()));
+  }
   if (post && op === "archive") {
     if (
       db
@@ -567,6 +785,7 @@ api.all("/api/work/*", async (req, res) => {
   if (op === "detail")
     return {
       docs: docs(id),
+      messages: messages(owner, id),
       library: library(owner),
       trade: db
         .prepare("SELECT * FROM tradeRecord WHERE ship=? ORDER BY rowid DESC")
@@ -664,6 +883,12 @@ api.all("/api/work/*", async (req, res) => {
         return res.code(409).send({
           message: "Another decision was saved. Reopen the shipment.",
         });
+      if (reviewer && reviewer !== history.at(-1)?.reviewer)
+        notify(
+          id,
+          "Reviewer assigned",
+          arg + " · " + reviewer + " assigned to " + check.title,
+        );
       history.push({
         status,
         reviewer,

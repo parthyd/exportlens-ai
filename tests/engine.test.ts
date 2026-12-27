@@ -324,3 +324,71 @@ test("ambiguous cotton bed linen is research-only until construction and printin
   expect(options.some((m) => canConfirm(ambiguous, m))).toBe(false);
   expect(canConfirm(profile, candidates(profile, "2026-01-01")[0])).toBe(true);
 });
+import { answer, intent, DocumentRef } from "../packages/shared/copilot";
+const evidenceDocs: DocumentRef[] = [order, invoice, packing].map(
+  (fields, kind) => ({
+    fields,
+    kind,
+    id: record.versions[kind],
+    filename: "fictional.pdf",
+    state: "Confirmed",
+    source: { pages: { Price: 1, Quantity: 4, Gross: 2 }, location: "page" },
+  }),
+);
+test("score answer cites the correct document version and source page", () => {
+  const a = answer(
+    "Why is the score low?",
+    "score",
+    -1,
+    previous,
+    evidenceDocs,
+  );
+  expect(a.parts.find((x) => x.rule === "R022")?.refs?.[0]).toMatchObject({
+    id: "three",
+    key: "Gross",
+    location: "page 2",
+  });
+  expect(a.parts.find((x) => x.rule === "R016")?.text).toContain(
+    "Accepted exception",
+  );
+  expect(a.parts.find((x) => x.rule === "R037")?.text).toContain("−0 points");
+});
+test("document scoped answers omit unrelated checks and respect decisions", () => {
+  const a = answer(
+    "Summarize unresolved issues",
+    "summary",
+    1,
+    previous,
+    evidenceDocs,
+  );
+  expect(a.parts.some((x) => ["R016", "R022"].includes(x.rule || ""))).toBe(
+    false,
+  );
+  expect(a.parts.some((x) => x.rule === "R015")).toBe(true);
+});
+test("unknown, missing and regulatory questions stay bounded", () => {
+  expect(intent("Which verified requirements apply?")).toBe("regulatory");
+  expect(intent("Explain this quantity discrepancy")).toBe("quantity");
+  expect(intent("Tell me more", "price")).toBe("price");
+  expect(answer("", "missing", -1, previous, []).parts[0].text).toContain(
+    "Packing list",
+  );
+  expect(
+    answer("", "regulatory", -1, previous, evidenceDocs).parts[0].text,
+  ).toContain("No verified");
+  expect(
+    answer("", "other", -1, previous, evidenceDocs).parts[0].refs,
+  ).toBeUndefined();
+});
+test("direct lookups use saved document values only and preserve document scope", () => {
+  const query = "What is the invoice number?";
+  const docs = evidenceDocs.map((d) => ({
+    ...d,
+    fields: { ...d.fields, Invoice: d.kind === 1 ? "INV-001" : "" },
+  }));
+  const result = answer(query, intent(query), -1, previous, docs);
+  expect(result.parts[0].evidence).toBe("INV-001");
+  expect(
+    answer(query, intent(query), 0, previous, docs).parts[0].text,
+  ).toContain("No saved");
+});
