@@ -1,0 +1,46 @@
+# ExportLens AI
+Local shipment document review for Indian exporters. This build covers the single-product comparison workflow. Use fictional data only.
+
+![Review of the fictional shipment](docs/review.png)
+
+## Start on this Mac
+
+From the project directory, run the following if the development server is stopped.
+
+```sh
+export PATH="$PWD/.tools/node_modules/.bin:$PATH"
+npm run dev
+```
+
+Open http://127.0.0.1:3000 using that exact host. For the generated demo, run `cat .data/demo.txt` locally and sign in using the two space-separated values. The browser test ends with the corrected shipment. Open activity and report history to download earlier reviews. To review the originals again create a shipment with a fresh reference and a new account to avoid the duplicate invoice check.
+
+Alternatively choose Create workspace, register with a disposable address and password, then open your verification URL from `.data/mail.txt`. This local mailbox holds sensitive, short-lived verification and reset links. No mail is sent. Create your exporter organization, then a shipment.
+
+## Clean install
+Use Node 24, pnpm 10.34.10 and Python 3.13. Tested on macOS with Chrome. No external credentials required.
+
+```sh
+pnpm install --frozen-lockfile
+python3 -m venv .venv
+.venv/bin/python -m pip install -r apps/document-service/requirements.txt
+pnpm dev
+```
+
+Use Chrome with the running server and run `pnpm browser` in another terminal to generate new demo credentials. It adds two local users, saves screenshots and overwrites .data/demo.txt. Run `pnpm check`, `pnpm test` and `.venv/bin/python -m pytest -q tests/test_extract.py` for type and logic checks.
+
+## Review a shipment
+1. Use EXP-2026-001, Northstar Home Retail Ltd and United Kingdom. All sample names are fictional.
+2. Upload the matching files from fixtures/documents/original into the three slots. Open Review fields, check against Preview and confirm each version. Enter weights in kg and use ungrouped decimal numbers.
+3. Expect 33 completed checks, score 40 and four findings. Acknowledgment records a reason for that report and leaves deductions intact. A new run evaluates the current documents afresh.
+4. Replace just the invoice and packing list using fixtures/documents/corrected. The order did not change. Confirm both. Expect 100 and no findings for a fresh organization. Download PDF or CSV. Previous files remain linked under each slot.
+5. Regenerate the fictional sample PDFs with `.venv/bin/python fixtures/generate.py`.
+
+## Architecture
+- apps/web uses Next App Router, React, Inter and Lucide. Same-origin requests proxy to Fastify. The browser creates reports with pdf-lib.
+- apps/api uses Better Auth, Zod and Node SQLite. One verified owner per organization. Private files use random identifiers under .data. A single polling worker processes queued rows and resets interrupted reads at startup.
+- apps/document-service runs FastAPI on loopback port 8010. Native PDF text, optional Tesseract, CSV and XLSX feed a single-product label parser. Supported labels are defined in service.py. Use one Label: value per line or one label and value per spreadsheet row.
+- packages/compliance-engine contains decimal comparisons and internal scoring. Tests and docs cover the implemented subset. SPEC.md is the full brief. See TASKS.md for gaps.
+- External AI defaults off. To opt in, export the variables from .env.example in the server shell with AI_PROVIDER=openai, ENABLE_EXTERNAL_AI=true, a key and a structured-output model. Restart. This sends up to 12,000 text characters from unmatched documents to OpenAI. Untested. No budget enforcement. Keep off for confidential data.
+
+## Troubleshooting
+Node SQLite requires a modern runtime. Check node -v if authentication startup fails. Keep ports 3000, 4000 and 8010 available. Check http://127.0.0.1:8010/docs for extraction service health. If extraction fails, edit fields manually. Image extraction requires the tesseract executable on PATH. Use one server instance per data directory. Never publish the development server or .data.

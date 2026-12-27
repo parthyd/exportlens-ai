@@ -1,0 +1,11 @@
+node_modules
+.next
+.tools
+.venv
+.data
+.env
+__pycache__
+*.tsbuildinfo
+
+.pytest_cache
+.DS_Store

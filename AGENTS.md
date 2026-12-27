@@ -1,0 +1,1 @@
+Read SPEC.md and TASKS.md before making changes. Start with README.md for the local environment. Keep credentials, session keys, local mail and uploads out of version control. Use fictional documents in tests. Run the type check, Vitest, Pytest and Chrome workflow after changes. Keep exact arithmetic deterministic and missing evidence visible. Never report regulatory clearance.
