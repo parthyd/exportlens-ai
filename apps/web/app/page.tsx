@@ -1,4 +1,6 @@
 "use client";
+import { Trade, SavedTrade } from "./trade";
+import type { Classification } from "../../../packages/shared/trade";
 import { Analytics, Workspace, DecisionPanel, Findings } from "./findings";
 import {
   RecordOfChecks,
@@ -165,6 +167,8 @@ type Revision = {
   changes: { field: string; previous: string; value: string }[];
 };
 type Detail = {
+  library: Classification[];
+  trade: SavedTrade[];
   revisions: Revision[];
   docs: Doc[];
   history: Report[];
@@ -711,6 +715,21 @@ export default function Home() {
         {message && <p>{message}</p>}
         {state === undefined ? (
           "Loading workspace…"
+        ) : state && s && detail && form === "Trade" ? (
+          <Trade
+            ship={s}
+            products={state.entries.filter((x) => x.kind === "Products")}
+            library={detail.library}
+            records={detail.trade}
+            back={() => go("Welcome")}
+            save={async (op, body) => {
+              await api(
+                "work/" + op + (op === "library" ? "" : "/" + id),
+                body,
+              );
+              await refresh();
+            }}
+          />
         ) : state && form === "Discrepancies" ? (
           <Workspace
             ships={state.ships.filter((x) => !x.archived)}
@@ -1001,6 +1020,9 @@ export default function Home() {
                 </p>
               </div>
               <div className="actions">
+                <button className="light" onClick={() => go("Trade")}>
+                  Trade intelligence
+                </button>
                 <button
                   className="light"
                   onClick={() => go("Duplicate shipment")}

@@ -21,3 +21,7 @@
 - Added cross-shipment filters, reviewer notes, exception handling, historical outcomes and source field navigation.
 - Included decisions in exports and kept deterministic deductions unchanged.
 - Added dashboard metrics and activity charts based on filtered workspace data.
+
+## Trade intelligence
+- Added selected HS 2022 textile references, explicit product confirmation, destination research links and workspace-scoped JSON import.
+- Added saved manual percentage duty estimates with separately confirmed customs values, effective dates and calculation assumptions.

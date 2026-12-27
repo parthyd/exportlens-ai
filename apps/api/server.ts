@@ -1,3 +1,13 @@
+import { isDeepStrictEqual } from "node:util";
+import {
+  canConfirm,
+  attributes,
+  candidates,
+  Classification,
+  dutyForm,
+  estimate,
+  importSchema,
+} from "../../packages/shared/trade";
 import {
   actions,
   carry,
@@ -91,6 +101,17 @@ db.exec(
 db.exec(
   "CREATE TABLE IF NOT EXISTS revision(doc TEXT, changes TEXT, state TEXT, created TEXT)",
 );
+db.exec(`CREATE TABLE IF NOT EXISTS tradeRecord(id TEXT PRIMARY KEY,ship TEXT,kind TEXT,payload TEXT,created TEXT);
+CREATE INDEX IF NOT EXISTS trade_ship ON tradeRecord(ship);
+CREATE TABLE IF NOT EXISTS tradeLibrary(owner TEXT PRIMARY KEY,records TEXT);`);
+function library(owner: string): Classification[] {
+  return JSON.parse(
+    String(
+      db.prepare("SELECT records FROM tradeLibrary WHERE owner=?").get(owner)
+        ?.records || "[]",
+    ),
+  );
+}
 const api = Fastify();
 api.get("/api/pdf-worker.mjs", async (_, res) =>
   res
@@ -297,6 +318,20 @@ api.all("/api/work/*", async (req, res) => {
   }
   if (!org) return res.code(403).send();
   const missing = () => res.code(404).send();
+  if (post && op === "library") {
+    const parsed = z
+      .object({ authorized: z.literal(true), records: importSchema })
+      .safeParse(req.body);
+    if (!parsed.success)
+      return res.code(400).send({
+        message:
+          "Invalid dataset. Check dates, jurisdictions, HTTPS sources, codes and keywords.",
+      });
+    db.prepare(
+      "INSERT INTO tradeLibrary VALUES(?,?) ON CONFLICT(owner) DO UPDATE SET records=excluded.records",
+    ).run(owner, JSON.stringify(parsed.data.records));
+    return { count: parsed.data.records.length };
+  }
   if (post && op === "directory") {
     const kind = z.enum(["Buyers", "Products"]).parse(id);
     const body = z
@@ -424,9 +459,119 @@ api.all("/api/work/*", async (req, res) => {
       return { id };
     });
   }
+  if (post && (op === "estimate" || op === "classify")) {
+    const metadata = JSON.parse(String(shipment.metadata));
+    const created = now(),
+      origin = metadata.origin || "India",
+      destination = String(shipment.destination);
+    const record = (payload: object, message: string) => {
+      db.prepare("INSERT INTO tradeRecord VALUES(?,?,?,?,?)").run(
+        randomUUID(),
+        id,
+        op,
+        JSON.stringify({ ...payload, author: session.user.email }),
+        created,
+      );
+      event(id, message);
+      return {};
+    };
+    if (op === "estimate") {
+      const parsed = dutyForm.safeParse(req.body);
+      if (!parsed.success)
+        return res.code(400).send({
+          message:
+            "Confirm the customs value and check the rate, dates and amounts.",
+        });
+      const data = estimate(parsed.data);
+      if (
+        data.fields.origin !== origin ||
+        data.fields.destination !== destination
+      )
+        return res
+          .code(409)
+          .send({ message: "Shipment route changed. Reopen the shipment." });
+      return atomic(() =>
+        record(
+          data,
+          "Manual duty estimate · " + data.fields.currency + " " + data.duty,
+        ),
+      );
+    }
+    const {
+      entryId,
+      profile,
+      candidate,
+      confirmed,
+      expectedProduct,
+      record: submitted,
+    } = z
+      .object({
+        entryId: z.uuid(),
+        expectedProduct: z.record(z.string(), z.string()),
+        profile: attributes,
+        candidate: z.number().int().min(0).max(2),
+        confirmed: z.literal(true),
+        record: z.unknown(),
+      })
+      .parse(req.body);
+    const entry = db
+      .prepare(
+        "SELECT fields FROM directory WHERE owner=? AND kind='Products' AND id=?",
+      )
+      .get(owner, entryId);
+    if (!entry) return missing();
+    const fields = JSON.parse(String(entry.fields));
+    const asOf = metadata.shipmentDate || created.slice(0, 10);
+    const match = candidates(profile, asOf, library(owner))[candidate];
+    if (
+      !confirmed ||
+      !isDeepStrictEqual(fields, expectedProduct) ||
+      profile.product !== fields.product ||
+      profile.destination !== destination ||
+      profile.origin !== origin ||
+      !match ||
+      !canConfirm(profile, match) ||
+      !isDeepStrictEqual(match.record, submitted)
+    )
+      return res.code(409).send({
+        message:
+          "Product, route or reference data changed. Refresh and review again.",
+      });
+    return atomic(() => {
+      const { code, jurisdiction, description } = match.record;
+      const updated = {
+        ...fields,
+        candidates: code + " · " + description,
+        classification: code,
+        jurisdiction,
+        reviewDate: created.slice(0, 10),
+      };
+      db.prepare("UPDATE directory SET fields=? WHERE id=? AND owner=?").run(
+        JSON.stringify(updated),
+        entryId,
+        owner,
+      );
+      return record(
+        {
+          ...match,
+          profile,
+          asOf,
+          entryId,
+          sku: fields.sku,
+          status: "Human confirmed",
+        },
+        "Classification saved · " + fields.sku + " · " + code,
+      );
+    });
+  }
   if (op === "detail")
     return {
       docs: docs(id),
+      library: library(owner),
+      trade: db
+        .prepare("SELECT * FROM tradeRecord WHERE ship=? ORDER BY rowid DESC")
+        .all(id)
+        .map((r) => ({ ...r, payload: JSON.parse(String(r.payload)) })),
       revisions: db
         .prepare(
           "SELECT revision.* FROM revision JOIN doc ON doc.id=revision.doc WHERE doc.ship=? ORDER BY revision.rowid DESC",
@@ -499,34 +644,26 @@ api.all("/api/work/*", async (req, res) => {
         )
         .get(id);
       if (!row || row.id !== rid)
-        return res
-          .code(409)
-          .send({
-            message: "A newer report is available. Reopen the shipment.",
-          });
+        return res.code(409).send({
+          message: "A newer report is available. Reopen the shipment.",
+        });
       const report: RecordOfChecks = JSON.parse(String(row.result));
       const check = report.checks.find((c) => c.id === arg && isFinding(c));
       if (!check) return missing();
       if (status === "False positive" && check.status !== "Review")
-        return res
-          .code(400)
-          .send({
-            message:
-              "A measured mismatch requires a recheck or documented exception.",
-          });
+        return res.code(400).send({
+          message:
+            "A measured mismatch requires a recheck or documented exception.",
+        });
       if (!report.checks.some((c) => c.id === "R030" && c.status === "Pass"))
-        return res
-          .code(409)
-          .send({
-            message: "Confirm all documents before recording a decision.",
-          });
+        return res.code(409).send({
+          message: "Confirm all documents before recording a decision.",
+        });
       const history = ((report.decisions ??= {})[arg] ??= []);
       if (history.length !== revision)
-        return res
-          .code(409)
-          .send({
-            message: "Another decision was saved. Reopen the shipment.",
-          });
+        return res.code(409).send({
+          message: "Another decision was saved. Reopen the shipment.",
+        });
       history.push({
         status,
         reviewer,

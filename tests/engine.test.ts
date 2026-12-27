@@ -209,3 +209,118 @@ test("replacement SKU cannot resolve the prior product's price mismatch", () => 
       ?.status,
   ).toBe("Superseded");
 });
+import {
+  estimate,
+  guides,
+  candidates,
+  Profile,
+  classification,
+  importSchema,
+} from "../packages/shared/trade";
+const dutyInput = {
+  origin: "India",
+  destination: "United Kingdom",
+  product: "Fictional product",
+  code: "630231",
+  shipmentDate: "2026-11-01",
+  currency: "USD",
+  invoiceValue: "3000",
+  freight: "90",
+  insurance: "10",
+  customsValue: "100.10",
+  rate: "5",
+  charges: "0.20",
+  source: "Fictional test rate",
+  effective: "2026-10-01",
+  preference: "Not claimed",
+  confirmed: true,
+};
+test("manual duty rounds half up and does not add freight to the valuation", () => {
+  expect(estimate(dutyInput)).toMatchObject({ duty: "5.01", total: "5.21" });
+  expect(estimate({ ...dutyInput, rate: "0" }).duty).toBe("0.00");
+});
+test("no default rate, date or assumed preference", () => {
+  for (const diff of [
+    { rate: "" },
+    { rate: "-2" },
+    { confirmed: false },
+    { customsValue: "" },
+    { effective: "2026-12-01" },
+    { preference: "Auto" },
+  ])
+    expect(() => estimate({ ...dutyInput, ...diff })).toThrow();
+});
+const profile: Profile = {
+  product: "Cotton bedsheet",
+  description: "",
+  origin: "India",
+  destination: "Germany",
+  family: "Bed linen",
+  construction: "Other construction",
+  printed: "No",
+  cotton: "Yes",
+  terry: "Unknown",
+  use: "",
+  process: "",
+  material: "Cotton",
+  specifications: "",
+};
+test("classification conditions, missing attributes and effective dates constrain candidates", () => {
+  expect(candidates(profile, "2026-10-01").map((x) => x.record.code)).toEqual([
+    "630231",
+  ]);
+  expect(
+    candidates({ ...profile, printed: "Yes" }, "2026-10-01")[0].record.code,
+  ).toBe("630221");
+  expect(
+    candidates(
+      { ...profile, construction: "Knitted or crocheted" },
+      "2026-10-01",
+    )[0].record.code,
+  ).toBe("630210");
+  expect(candidates({ ...profile, cotton: "Unknown" }, "2026-10-01")).toEqual(
+    [],
+  );
+  expect(candidates(profile, "2021-10-01")).toEqual([]);
+});
+test("imported data is scoped to destination and date, with literal HTTPS sources", () => {
+  const record = classification.parse({
+    system: "Destination",
+    jurisdiction: "Germany",
+    code: "00123456",
+    description: "Fictional linen",
+    source: "https://example.com/fictional",
+    keywords: ["bedsheet"],
+    version: "Test",
+    effective: "2024-01-01",
+    expires: "2026-01-01",
+  });
+  expect(candidates(profile, "2025-01-01", [record])[1].record.code).toBe(
+    "00123456",
+  );
+  expect(candidates(profile, "2026-02-01", [record])).toHaveLength(1);
+  expect(
+    candidates({ ...profile, destination: "Belgium" }, "2025-01-01", [record]),
+  ).toHaveLength(1);
+  expect(() =>
+    importSchema.parse([{ ...record, source: "javascript:alert(1)" }]),
+  ).toThrow();
+});
+test("destination links require individual EU country selection", () => {
+  expect(guides("EU")).toBeUndefined();
+  expect(guides("France")?.title).toContain("TARIC");
+  expect(guides("USA")?.tariff).toContain("usitc.gov");
+  expect(guides("U.K.")?.tariff).toContain("gov.uk");
+});
+import { canConfirm } from "../packages/shared/trade";
+test("ambiguous cotton bed linen is research-only until construction and printing are known", () => {
+  const ambiguous: Profile = {
+    ...profile,
+    construction: "Unknown",
+    printed: "Unknown",
+  };
+  const options = candidates(ambiguous, "2026-01-01");
+  expect(options.length).toBe(3);
+  expect(options.some((m) => canConfirm(ambiguous, m))).toBe(false);
+  expect(canConfirm(profile, candidates(profile, "2026-01-01")[0])).toBe(true);
+});

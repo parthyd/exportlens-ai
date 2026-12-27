@@ -116,3 +116,8 @@ Dashboard filters apply to all matching shipments across pages. Full coverage me
 The Activity selector switches between volume, score, document activity, destinations and outstanding finding categories. Monthly views show up to six populated UTC months. Review scores are grouped by shipment creation month, and processed files by upload month. The dashboard shows links to critical items when present, otherwise recent uploads.
 
 ![Filtered shipment dashboard](docs/analytics.png)
+
+## Trade intelligence
+Open a shipment and choose **Trade intelligence** for classification research, US, UK and EU destination references, authorized JSON imports and the manual duty calculator. No API keys are needed. See [coverage, official sources and worked examples](docs/product/trade-intelligence.md).
+
+![Manual estimate using fictional figures](docs/duty.png)

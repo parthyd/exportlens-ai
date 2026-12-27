@@ -1,3 +1,4 @@
+import { markets } from "../../../packages/shared/trade";
 import { useState } from "react";
 import {
   columns,
@@ -67,6 +68,11 @@ export function Editor({
           ))}
         </div>
       )}
+      <datalist id="markets">
+        {markets.map((country) => (
+          <option key={country} value={country} />
+        ))}
+      </datalist>
       <div className="inputs">
         {columns[kind].map((k, i) => {
           const required = i < (kind === "Shipment" ? 3 : 2);
@@ -76,6 +82,7 @@ export function Editor({
               {required ? " *" : ""}
               <input
                 name={k}
+                list={k === "destination" ? "markets" : undefined}
                 required={required}
                 maxLength={500}
                 type={

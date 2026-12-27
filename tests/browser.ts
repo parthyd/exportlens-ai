@@ -76,6 +76,91 @@ try {
       headers: { origin: base },
       data,
     });
+  await click("Trade intelligence");
+  await page.locator("select[name=family]").selectOption("Bed linen");
+  await page
+    .locator("select[name=construction]")
+    .selectOption("Other construction");
+  await page.locator("select[name=cotton]").selectOption("Yes");
+  assert.equal(
+    await page.getByRole("button", { name: "Save classification" }).count(),
+    0,
+  );
+  await page.locator("select[name=printed]").selectOption("No");
+  await page.getByText(/630231 · Other cotton/).waitFor();
+  assert.ok(
+    await page
+      .getByRole("button", { name: "Save classification" })
+      .isDisabled(),
+  );
+  await page.getByLabel(/I reviewed this candidate/).check();
+  const submitted = page.waitForRequest((r) =>
+    r.url().includes("/api/work/classify/"),
+  );
+  await click("Save classification");
+  await page.getByText(/Classification saved/).waitFor();
+  assert.equal(
+    (await state()).entries.find((x: { kind: string }) => x.kind === "Products")
+      .values.classification,
+    "630231",
+  );
+  const request = await submitted;
+  const shipment = (await state()).ships[0].id;
+  assert.equal(
+    (await post("classify/" + shipment, request.postDataJSON())).status(),
+    409,
+  );
+  await page.screenshot({ path: "docs/classification.png", fullPage: true });
+  await click("Duty calculator");
+  for (const [key, value] of Object.entries({
+    code: "630231",
+    invoiceValue: "1000",
+    freight: "45",
+    insurance: "5",
+    customsValue: "975.00",
+    rate: "4",
+    charges: "1.50",
+    source: "Fictional test rate",
+    effective: "2026-01-01",
+    shipmentDate: "2026-10-01",
+  }))
+    await field(key, value);
+  await page.getByLabel(/I checked the customs/).check();
+  await page.getByText("USD 40.50").waitFor();
+  await click("Save estimate");
+  await page.getByText(/Estimate saved/).waitFor();
+  await page.screenshot({ path: "docs/duty.png", fullPage: true });
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.equal(
+    await page.evaluate(() => document.documentElement.scrollWidth),
+    390,
+  );
+  await page.setViewportSize({ width: 1280, height: 850 });
+  await click("Data library");
+  await page.getByLabel("JSON dataset").setInputFiles({
+    name: "fictional.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(
+      JSON.stringify([
+        {
+          system: "Destination",
+          jurisdiction: "United Kingdom",
+          code: "00123456",
+          description: "Fictional linen",
+          source: "https://example.com/fictional",
+          version: "Test",
+          effective: "2024-01-01",
+          keywords: ["bedsheet"],
+        },
+      ]),
+    ),
+  });
+  await page.getByLabel(/permission to use/).check();
+  await click("Import library");
+  await page.getByText("Workspace library imported.").waitFor();
+  await click("Classification");
+  await page.getByText(/00123456 · Fictional/).waitFor();
+  await click("EXP-2026-001");
   for (const folder of ["original", "corrected"]) {
     for (let k = folder === "original" ? 0 : 1; k < 3; k++) {
       const card = page
@@ -273,6 +358,10 @@ try {
   await field("buyer", "Fictional Home Retail");
   await field("destination", "United Kingdom");
   await click("New shipment");
+  await click("Trade intelligence");
+  await page.getByText(/0 workspace records/).waitFor();
+  assert.equal((await post("estimate/" + sid, {})).status(), 404);
+  await click("MULTI-001");
   for (const [n, file] of [
     "Purchase order.csv",
     "Ruled invoice.pdf",
