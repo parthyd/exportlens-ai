@@ -53,3 +53,28 @@ def test_scanned_invoice():
     result=sample('Scan.png')
     assert result['values']['Invoice']=='INV-002'
     assert 'Invoice' in result['uncertain']
+
+def test_ruled_table_and_aliases():
+    result=sample('Ruled invoice.pdf')
+    assert result['values']==sample('Commercial invoice.pdf')['values']
+    assert result['boxes']['Buyer'][2]>0
+    assert 'Total' not in result['boxes'] # repeated amount
+
+def test_sheet_reference():
+    from service import sheet_preview
+    result=sample('Packing list.xlsx')
+    with (root/'fixtures/documents/multiple/Packing list.xlsx').open('rb') as f:
+        preview=sheet_preview(UploadFile(f,filename='list.xlsx'))
+    row=next(r for r in preview['rows'] if r['index']==result['pages']['Quantity2'])
+    assert row['cells'][result['columns']['Quantity2']-1]=='4'
+
+def test_ai_suggestions_require_source_evidence():
+    from service import Suggested,grounded
+    pages=['Fictional Buyer', 'Product C-001 123.00']
+    price=dict(label='Price',item=2,value='123.00',page=2)
+    assert grounded(Suggested(values=[price]),pages)==({'Price2':'123.00'},{'Price2':2})
+    for change in [dict(value='23.00'),dict(value='999'),dict(page=1),dict(item=0),dict(label='Other')]:
+        with pytest.raises(ValueError):
+            grounded(Suggested(values=[{**price,**change}]),pages)
+    with pytest.raises(ValueError):
+        grounded(Suggested(values=[price,price]),pages)

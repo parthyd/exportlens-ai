@@ -11,6 +11,7 @@ const click = (name: string) =>
   page.getByRole("button", { name, exact: true }).click();
 const field = (name: string, value: string) =>
   page.locator('input[name="' + name + '"]').fill(value);
+const desk = page.getByRole("dialog", { name: "Document review" });
 const password = crypto.randomUUID();
 async function account() {
   const email = crypto.randomUUID() + "@example.com";
@@ -82,7 +83,15 @@ try {
         .getByText("Review · v" + (folder === "original" ? 1 : 2))
         .waitFor();
       await card.getByText("Review fields").click();
-      await card.getByText("Confirm fields").click();
+      if (k === 0) {
+        await desk.locator("[name=Buyer]").focus();
+        await desk.locator("canvas").waitFor({ timeout: 20000 });
+        await desk.locator("mark").waitFor();
+        await page.screenshot({ path: "docs/evidence.png" });
+        await click("Zoom in");
+        await desk.getByText("125%").waitFor();
+      }
+      await desk.getByText("Confirm fields").click();
       await card.getByText("Confirmed ·").waitFor();
     }
     if (folder === "original") {
@@ -182,7 +191,7 @@ try {
   await click("New shipment");
   for (const [n, file] of [
     "Purchase order.csv",
-    "Commercial invoice.pdf",
+    "Ruled invoice.pdf",
     "Packing list.xlsx",
   ].entries()) {
     const card = page
@@ -194,8 +203,8 @@ try {
       .setInputFiles("fixtures/documents/multiple/" + file);
     await card.getByText("Review · v1").waitFor();
     await card.getByText("Review fields").click();
-    assert.equal(await card.locator("fieldset").count(), n === 2 ? 3 : 2);
-    await card.getByText("Confirm fields").click();
+    assert.equal(await desk.locator("fieldset").count(), n === 2 ? 3 : 2);
+    await desk.getByText("Confirm fields").click();
     await card.getByText("Confirmed ·").waitFor();
   }
   await page
@@ -209,8 +218,21 @@ try {
     .filter({ has: page.locator("b").filter({ hasText: "Packing list" }) })
     .first();
   await packing.getByText("Review fields").click();
-  await packing.locator("[name=Quantity2]").fill("5");
-  await packing.getByText("Confirm fields").click();
+  await desk.locator("[name=Quantity2]").fill("5");
+  await desk.locator(".selectedCell").filter({ hasText: /^4$/ }).waitFor();
+  await click("Save draft");
+  await desk.getByText("Draft saved").waitFor();
+  await click("Previous");
+  await desk.getByRole("heading", { name: "Commercial invoice" }).waitFor();
+  await click("Next");
+  assert.equal(await desk.locator("[name=Quantity2]").inputValue(), "5");
+  await desk.getByText(/Saved versions/).click();
+  await desk.getByText("Quantity2 · 4 → 5").waitFor();
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.ok(await desk.evaluate((el) => el.scrollWidth <= el.clientWidth));
+  await page.setViewportSize({ width: 1280, height: 850 });
+
+  await desk.getByText("Confirm fields").click();
   await page.getByText(/100\/100 · Low/).waitFor();
   assert.equal(
     (

@@ -11,3 +11,8 @@
 - Added SKU matching, line calculations, aggregated packing quantities and partial shipment review.
 - Added row and page evidence, editable line items, OCR verification markers and an optional English Tesseract setup.
 - Added a fictional multi-product example and preserved existing demo credentials during browser runs.
+
+## Evidence review
+- Added a split document viewer, editable fields, draft saves and field-level revision history.
+- Added PDF phrase and spreadsheet cell highlighting, alternate labels and a fictional ruled-table invoice.
+- Validated optional AI suggestions against cited page text before displaying them.

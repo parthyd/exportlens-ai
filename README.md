@@ -40,7 +40,7 @@ Use Chrome with the running server and run `pnpm browser` in another terminal to
 - apps/api uses Better Auth, Zod and Node SQLite. One verified owner per organization. Private files use random identifiers under .data. A single polling worker processes queued rows and resets interrupted reads at startup.
 - apps/document-service runs FastAPI on loopback port 8010. Native PDF text, optional Tesseract, CSV and XLSX feed the label and line-item parser. Supported labels are defined in service.py. Use one Label: value per line or one label and value per spreadsheet row.
 - packages/compliance-engine contains decimal comparisons and internal scoring. Tests and docs cover the implemented subset. SPEC.md is the full brief. See TASKS.md for gaps.
-- External AI defaults off. To opt in, export the variables from .env.example in the server shell with AI_PROVIDER=openai, ENABLE_EXTERNAL_AI=true, a key and a structured-output model. Restart. This sends up to 12,000 text characters from unmatched documents to OpenAI. Untested. No budget enforcement. Keep off for confidential data.
+- External AI defaults off. To opt in, export the variables from .env.example in the server shell with AI_PROVIDER=openai, ENABLE_EXTERNAL_AI=true, a key and a structured-output model. Restart. This sends up to 12,000 text characters from unmatched documents to OpenAI. The page and value validation has offline tests. The live provider has not been tested. No budget enforcement. Keep off for confidential data.
 
 ## Troubleshooting
 Node SQLite requires a modern runtime. Check node -v if authentication startup fails. Keep ports 3000, 4000 and 8010 available. Check http://127.0.0.1:8010/docs for extraction service health. If extraction fails, edit fields manually. For English OCR run `sh scripts/setup-ocr.sh` from the project root and restart the services. The script installs an optional Python Tesseract binding and checks the English model checksum. A system tesseract executable on PATH can also serve as a fallback. Use one server instance per data directory. Never publish the development server or .data.
@@ -89,3 +89,14 @@ CBS-001 | Cotton sheet | 10 | sets | 001234 | 12.50 | 125.00
 SKU and Quantity identify the header. Packing lists can omit Price and Line. Use one currency per document. Unmatched SKUs, missing fields, mixed units or conflicting prices require manual review. Confirming does not alter the original file or the extracted source values.
 
 ![Fictional multi-product review](docs/multiple.png)
+
+
+## Review original documents and save corrections
+
+Choose **Review fields** on a processed document. Select an input to check its original value alongside the editable data. The PDF.js viewer supports zoom and page navigation. A yellow highlight indicates a unique matching phrase on that PDF page. Repeated amounts, rotated pages and scans may show only a page reference. CSV and XLSX previews show the parsed data, with the source cell highlighted when available. The XLSX preview uses cached values from the active sheet. Download the original for formulas and formatting.
+
+**Save draft** records changes and marks that document as awaiting review. The score remains provisional until you confirm all current documents. Use **Previous** and **Next** to switch between processed documents. **Saved versions** lists field changes for the current file version. Confirming fields saves another revision and reruns comparisons. Original uploads and extraction results stay unchanged.
+
+Older uploads keep their original metadata. To try the new cell and PDF highlights, use a new shipment. In the multi-product example you can substitute `fixtures/documents/multiple/Ruled invoice.pdf` for the pipe-delimited invoice. This fictional invoice uses alternate labels and a bordered item table. Regenerate it with `.venv/bin/python fixtures/ruled.py`.
+
+![Side-by-side review of a fictional purchase order](docs/evidence.png)

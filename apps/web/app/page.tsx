@@ -4,6 +4,7 @@ import {
   itemKeys,
   fieldKey,
 } from "../../../packages/compliance-engine/items";
+import { Evidence } from "./evidence";
 import { Editor, DirectoryView } from "./records";
 import { Entry, columns, title } from "../../../packages/shared/records";
 import { useRef, useState, useEffect, FormEvent } from "react";
@@ -71,7 +72,9 @@ type Doc = {
     uncertain?: string[];
     location?: string;
     note: string;
-    pages: Fields;
+    pages: Record<string, number>;
+    boxes?: Record<string, number[]>;
+    columns?: Record<string, number>;
     values: Fields;
   };
 };
@@ -103,9 +106,11 @@ function ExtractedFields({ doc, locked }: { doc: Doc; locked: boolean }) {
   }
   return (
     <>
-      <details>
+      <details open>
         <summary>Document fields</summary>
-        {names.filter((k) => !itemKeys.includes(k)).map((k) => input(k))}
+        <div className="fieldGrid">
+          {names.filter((k) => !itemKeys.includes(k)).map((k) => input(k))}
+        </div>
       </details>
       <h3>Line items ({count})</h3>
       {Array.from({ length: count }, (_, j) => (
@@ -141,12 +146,20 @@ function ExtractedFields({ doc, locked }: { doc: Doc; locked: boolean }) {
     </>
   );
 }
+type Revision = {
+  doc: string;
+  created: string;
+  state: string;
+  changes: { field: string; previous: string; value: string }[];
+};
 type Detail = {
+  revisions: Revision[];
   docs: Doc[];
   history: Report[];
   events: { message: string; created: string }[];
 };
 type State = {
+  aiEnabled: boolean;
   org?: Fields;
   user: string;
   entries: Entry[];
@@ -280,6 +293,173 @@ function Preview({ path, name }: { path: string; name: string }) {
     <p>Loading preview…</p>
   );
 }
+function ReviewDesk({
+  docs,
+  shipment,
+  current,
+  locked,
+  history,
+  close,
+  move,
+  save,
+}: {
+  docs: Doc[];
+  shipment: string;
+  current: Doc;
+  locked: boolean;
+  history: Revision[];
+  close: () => void;
+  move: (id: string) => void;
+  save: (draft: boolean, fields: Fields) => Promise<void>;
+}) {
+  const [field, focus] = useState(""),
+    [busy, setBusy] = useState(false),
+    [dirty, edit] = useState(false),
+    [notice, say] = useState(""),
+    [error, warn] = useState("");
+  const index = docs.findIndex((d) => d.id === current.id);
+  const path = "/api/work/file/" + shipment + "/" + current.id;
+  const source = current.source;
+  const changes = history.filter((r) => r.doc === current.id);
+  function leave(to?: Doc) {
+    if (busy || (dirty && !confirm("Discard unsaved edits?"))) return;
+    if (to) move(to.id);
+    else close();
+  }
+  return (
+    <dialog
+      className="desk"
+      aria-label="Document review"
+      ref={(el) => {
+        if (el && !el.open) el.showModal();
+      }}
+      onCancel={(e) => {
+        e.preventDefault();
+        leave();
+      }}
+    >
+      <div className="row deskHead">
+        <div>
+          <small>
+            DOCUMENT {index + 1} OF {docs.length}
+          </small>
+          <h2>{labels[current.kind]}</h2>
+        </div>
+        <div className="actions">
+          <button
+            className="light"
+            disabled={busy || index === 0}
+            onClick={() => leave(docs[index - 1])}
+          >
+            Previous
+          </button>
+          <button
+            className="light"
+            disabled={busy || index === docs.length - 1}
+            onClick={() => leave(docs[index + 1])}
+          >
+            Next
+          </button>
+          <button className="plain" disabled={busy} onClick={() => leave()}>
+            Close
+          </button>
+        </div>
+      </div>
+      <div className="deskBody">
+        <Evidence
+          path={path}
+          filename={current.filename}
+          field={field}
+          location={source.pages?.[field]}
+          column={source.columns?.[field]}
+          box={source.boxes?.[field]}
+          value={source.values?.[field]}
+        />
+        <form
+          className="corrections"
+          onFocus={(e) => {
+            if (e.target instanceof HTMLInputElement) focus(e.target.name);
+          }}
+          onChange={() => {
+            edit(true);
+            say("");
+          }}
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (busy || locked) return;
+            const draft =
+              (e.nativeEvent as SubmitEvent).submitter?.getAttribute(
+                "value",
+              ) !== "confirm";
+            const entries = Object.fromEntries(
+              new FormData(e.currentTarget),
+            ) as Fields;
+            setBusy(true);
+            warn("");
+            say("");
+            try {
+              await save(draft, entries);
+              edit(false);
+              if (draft) say("Draft saved");
+              else close();
+            } catch (err) {
+              warn((err as Error).message);
+            } finally {
+              setBusy(false);
+            }
+          }}
+        >
+          <div className="fieldsScroll" inert={busy}>
+            <div className="row">
+              <b>Extracted data</b>
+              <a href={path}>Download original</a>
+            </div>
+            <p>
+              {current.filename} ·{" "}
+              {source.note || "Enter missing fields manually."}
+            </p>
+            {changes.length > 0 && (
+              <details>
+                <summary>Saved versions ({changes.length})</summary>
+                {changes.map((r, j) => (
+                  <section className="item" key={j}>
+                    <b>
+                      {r.state === "Review" ? "Draft" : r.state} ·{" "}
+                      {new Date(r.created).toLocaleString()}
+                    </b>
+                    {r.changes.map((c) => (
+                      <p key={c.field}>
+                        {c.field} · {c.previous || "—"} → {c.value || "—"}
+                      </p>
+                    ))}
+                  </section>
+                ))}
+              </details>
+            )}
+            <ExtractedFields doc={current} locked={locked} />
+          </div>
+          <div className="deskFoot">
+            {error && <span role="alert">{error}</span>}
+            {notice && <span role="status">{notice}</span>}
+            {locked ? (
+              <b>Archived · Read only</b>
+            ) : (
+              <>
+                <button disabled={busy} className="light" value="draft">
+                  Save draft
+                </button>
+                <button disabled={busy} value="confirm">
+                  <CheckCircle2 />
+                  Confirm fields
+                </button>
+              </>
+            )}
+          </div>
+        </form>
+      </div>
+    </dialog>
+  );
+}
 export default function Home() {
   const [state, set] = useState<State | null>(),
     [detail, show] = useState<Detail>(),
@@ -290,7 +470,12 @@ export default function Home() {
     [search, filter] = useState(""),
     [options, configure] = useState<Fields>({}),
     [number, jump] = useState(1),
+    [reviewId, reviewDoc] = useState(""),
     [preview, display] = useState<Doc>();
+  const available = labels
+    .map((_, n) => detail?.docs.find((d) => d.kind === n))
+    .filter((d): d is Doc => !!d && !["Reading", "Queued"].includes(d.state));
+  const current = available.find((d) => d.id === reviewId);
   const s = state?.ships.find((x) => x.id === id);
   function go(m: string) {
     change(m);
@@ -330,6 +515,7 @@ export default function Home() {
     }
   }, [detail, state, id, pending]);
   async function open(sid: string) {
+    reviewDoc("");
     display(undefined);
     active.current = sid;
     select(sid);
@@ -872,8 +1058,10 @@ export default function Home() {
             </article>
             <p>
               Up to 50 product lines · PDF, CSV, XLSX or image up to 8 MB.
-              Confirm all fields before relying on comparisons. AI requires
-              server configuration.
+              Confirm all fields before relying on comparisons.{" "}
+              {state.aiEnabled
+                ? "External AI fallback enabled for unmatched document text."
+                : "Local extraction · External AI off."}
             </p>
             <div className="grid">
               {labels.map((label, n) => {
@@ -925,34 +1113,12 @@ export default function Home() {
                       </div>
                     ))}
                     {d && !["Reading", "Queued"].includes(d.state) && (
-                      <details key={d.id + d.state}>
-                        <summary>Review fields</summary>
-                        <p>
-                          {d.source.note ||
-                            "Extraction failed. Enter fields manually."}
-                        </p>
-                        <form
-                          onSubmit={(e) => {
-                            e.preventDefault();
-                            const fields = Object.fromEntries(
-                              new FormData(e.currentTarget),
-                            );
-                            void run(async () => {
-                              await api(
-                                "work/confirm/" + id + "/" + d.id,
-                                fields,
-                              );
-                              await refresh();
-                            });
-                          }}
-                        >
-                          <ExtractedFields doc={d} locked={!!s.archived} />
-                          <button disabled={!!s.archived}>
-                            <CheckCircle2 />
-                            Confirm fields
-                          </button>
-                        </form>
-                      </details>
+                      <button
+                        className="light reviewButton"
+                        onClick={() => reviewDoc(d.id)}
+                      >
+                        Review fields <ArrowRight />
+                      </button>
                     )}
                   </article>
                 );
@@ -1023,6 +1189,30 @@ export default function Home() {
               ))}
             </details>
           </>
+        )}
+        {current && s && detail && (
+          <ReviewDesk
+            key={current.id}
+            docs={available}
+            current={current}
+            shipment={id}
+            locked={!!s.archived}
+            history={detail.revisions}
+            close={() => reviewDoc("")}
+            move={reviewDoc}
+            save={async (draft, fields) => {
+              await api(
+                "work/" +
+                  (draft ? "draft" : "confirm") +
+                  "/" +
+                  id +
+                  "/" +
+                  current.id,
+                fields,
+              );
+              await refresh();
+            }}
+          />
         )}
         {preview && (
           <dialog

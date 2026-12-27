@@ -82,7 +82,17 @@ if (
 db.exec(
   "CREATE INDEX IF NOT EXISTS doc_kind ON doc(ship,kind); CREATE INDEX IF NOT EXISTS report_ship ON report(ship)",
 );
+db.exec(
+  "CREATE TABLE IF NOT EXISTS revision(doc TEXT, changes TEXT, state TEXT, created TEXT)",
+);
 const api = Fastify();
+api.get("/api/pdf-worker.mjs", async (_, res) =>
+  res
+    .type("text/javascript")
+    .send(
+      fs.createReadStream("node_modules/pdfjs-dist/build/pdf.worker.min.mjs"),
+    ),
+);
 await api.register(multipart, {
   limits: { fileSize: 8 * 1024 * 1024, files: 1 },
 });
@@ -173,7 +183,24 @@ setInterval(async () => {
       signal: AbortSignal.timeout(60000),
     });
     if (!response.ok) throw Error();
-    const source = await response.json();
+    const source = z
+      .object({
+        values: z.record(
+          z.string().regex(/^[A-Za-z]+[0-9]{0,2}$/),
+          z.string().max(180),
+        ),
+        pages: z.record(z.string(), z.number().int().positive()),
+        boxes: z.record(
+          z.string(),
+          z.array(z.number().min(0).max(1)).length(4),
+        ),
+        columns: z.record(z.string(), z.number().int().min(1).max(32)),
+        uncertain: z.array(z.string()),
+        location: z.enum(["row", "page"]),
+        note: z.string(),
+        tokens: z.number().nonnegative(),
+      })
+      .parse(await response.json());
     db.prepare(
       "UPDATE doc SET state='Review', fields=?, source=? WHERE id=?",
     ).run(JSON.stringify(source.values), JSON.stringify(source), d.id);
@@ -201,6 +228,12 @@ api.all("/api/work/*", async (req, res) => {
     return {
       org,
       user: session.user.email,
+      aiEnabled: Boolean(
+        process.env.ENABLE_EXTERNAL_AI === "true" &&
+        process.env.AI_PROVIDER === "openai" &&
+        process.env.OPENAI_API_KEY &&
+        process.env.OPENAI_MODEL,
+      ),
       entries: db
         .prepare(
           "SELECT id,kind,fields FROM directory WHERE owner=? ORDER BY identity",
@@ -360,6 +393,12 @@ api.all("/api/work/*", async (req, res) => {
   if (op === "detail")
     return {
       docs: docs(id),
+      revisions: db
+        .prepare(
+          "SELECT revision.* FROM revision JOIN doc ON doc.id=revision.doc WHERE doc.ship=? ORDER BY revision.rowid DESC",
+        )
+        .all(id)
+        .map((r) => ({ ...r, changes: JSON.parse(String(r.changes)) })),
       history: db
         .prepare("SELECT * FROM report WHERE ship=? ORDER BY rowid DESC")
         .all(id)
@@ -423,6 +462,22 @@ api.all("/api/work/*", async (req, res) => {
   }
   const doc = docs(id).find((d) => d.id === arg);
   if (!doc) return missing();
+  if (op === "sheet" && /\.(csv|xlsx)$/i.test(doc.filename)) {
+    const form = new FormData();
+    form.append(
+      "file",
+      new Blob([new Uint8Array(fs.readFileSync(".data/" + arg))]),
+      doc.filename,
+    );
+    const result = await fetch("http://127.0.0.1:8010/sheet", {
+      method: "POST",
+      body: form,
+      signal: AbortSignal.timeout(20000),
+    });
+    if (!result.ok)
+      return res.code(422).send({ message: "Sheet preview unavailable" });
+    return await result.json();
+  }
   if (op === "file") {
     res.header(
       "Content-Disposition",
@@ -435,7 +490,7 @@ api.all("/api/work/*", async (req, res) => {
   }
   if (
     post &&
-    op === "confirm" &&
+    (op === "confirm" || op === "draft") &&
     !["Reading", "Queued"].includes(String(doc.state)) &&
     docs(id).find((d) => d.kind === doc.kind)?.id === arg
   ) {
@@ -459,13 +514,45 @@ api.all("/api/work/*", async (req, res) => {
     }
     if (Object.keys(fields).some((k) => !allowed.has(k)))
       return res.code(400).send();
-    db.prepare("UPDATE doc SET fields=?,state='Confirmed' WHERE id=?").run(
-      JSON.stringify(fields),
-      arg,
-    );
-    event(id, "Confirmed " + doc.filename);
-    analyze(id);
-    return {};
+    const changes = Object.entries(fields)
+      .filter(([k, v]) => v !== (doc.fields[k] || ""))
+      .map(([field, value]) => ({
+        field,
+        previous: doc.fields[field] || "",
+        value,
+      }));
+    if (
+      Object.keys(doc.fields).some(
+        (k) => allowed.has(k) && !Object.hasOwn(fields, k),
+      )
+    )
+      return res
+        .code(400)
+        .send({ message: "Save all current fields together." });
+    const next = op === "confirm" ? "Confirmed" : "Review";
+    return atomic(() => {
+      db.prepare("UPDATE doc SET fields=?,state=? WHERE id=?").run(
+        JSON.stringify(fields),
+        next,
+        arg,
+      );
+      db.prepare("INSERT INTO revision VALUES(?,?,?,?)").run(
+        arg,
+        JSON.stringify(changes),
+        next,
+        now(),
+      );
+      event(
+        id,
+        (op === "confirm" ? "Confirmed " : "Saved draft · ") +
+          doc.filename +
+          " · " +
+          changes.length +
+          " changes",
+      );
+      analyze(id);
+      return {};
+    });
   }
   return missing();
 });
